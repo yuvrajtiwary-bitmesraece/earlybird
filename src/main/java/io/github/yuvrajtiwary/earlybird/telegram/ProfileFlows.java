@@ -67,11 +67,19 @@ class ProfileFlows {
      * After onboarding or a change that affects matching: up to 3 matches among open jobs from the last 30 days
      * (the matcher role; absent in a bot-only process). They arrive as normal alerts, labelled as recent.
      *
-     * @return how many were sent, or -1 in a process without the matcher role
+     * <p>Only while alerts are on (issue #183). For a paused user the Notifier skips each one as inactive, and a job
+     * that already has an alert row is never matched again, so they'd be lost for good after /unpause. The status is
+     * read again because the caller's copy may predate a /pause, or onboarding's switch to active.
+     *
+     * @return how many were sent (0 while alerts are off), or -1 in a process without the matcher role
      */
     int sendRecentMatches(User user) {
         RecentMatches r = recentMatches.getIfAvailable();
-        return r == null ? -1 : r.sendTo(user.id());
+        if (r == null) {
+            return -1;
+        }
+        boolean alertsOn = users.findById(user.id()).map(u -> u.status() == User.Status.ACTIVE).orElse(false);
+        return alertsOn ? r.sendTo(user.id()) : 0;
     }
 
     /** /jobs: the user's best open matches right now (issue #14). Empty in a process without the matcher role. */
