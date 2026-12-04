@@ -192,6 +192,26 @@ class GeminiClientTest {
         assertThat(counting.used).hasValue(2 * GeminiClient.MAX_ATTEMPTS + 1);
     }
 
+    /** Issue #188: a bad key or a retired model rejects every call, each one paid for, so it pauses too. */
+    @Test
+    void aRejectedCallPausesGeminiSoABadKeyCannotSpendTheBudget() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-04T12:00:00Z"));
+        CountingBudget counting = new CountingBudget(100);
+        GeminiClient pausing = clientAt(clock, counting, Duration.ZERO);
+        wm.stubFor(post(urlEqualTo(PATH)).willReturn(aResponse().withStatus(403)
+                .withBody("{\"error\": {\"status\": \"PERMISSION_DENIED\"}}")));
+
+        assertFails(() -> pausing.generateJson(REQUEST), Kind.REJECTED);    // sent once, not retried
+        assertFails(() -> pausing.generateJson(REQUEST), Kind.UNAVAILABLE); // paused: nothing sent or spent
+        assertFails(() -> pausing.generateJson(REQUEST), Kind.UNAVAILABLE);
+        wm.verify(1, postRequestedFor(urlEqualTo(PATH)));
+        assertThat(counting.used).hasValue(1);
+
+        clock.advance(GeminiClient.PAUSE);
+        assertFails(() -> pausing.generateJson(REQUEST), Kind.REJECTED);    // tried again after the pause
+        assertThat(counting.used).hasValue(2);
+    }
+
     @Test
     void googlesDailyQuotaStopsEveryCallUntilItResets() {
         MutableClock clock = new MutableClock(Instant.now());
