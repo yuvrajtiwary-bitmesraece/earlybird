@@ -17,12 +17,14 @@ import java.util.List;
  * <ul>
  *   <li>{@code go:setup} start the setup steps, {@code b:back} the previous setup step
  *   <li>{@code r:} toggle role, {@code l:} toggle location ({@code :done} for Next or Done)
- *   <li>{@code x:} experience, {@code i:} internships, {@code cv:skip} skip the resume
- *   <li>{@code p:} preferences menu, {@code s:} min score, {@code c:} daily cap, {@code del:} delete confirm
+ *   <li>{@code x:} experience, {@code i:} internships (setup), {@code cv:skip} skip the resume
+ *   <li>{@code p:} preferences menu, {@code px:} experience, {@code pi:} internships (/prefs), {@code s:} min score,
+ *       {@code c:} daily cap, {@code del:} delete confirm
  * </ul>
  *
  * <p>Setup (issue #45) happens in one message, so its pickers carry « Back and Next ➜. The /prefs editors reuse
- * the same choices with Done.
+ * the same choices with Done. Experience and internships save on the tap, so the /prefs ones have prefixes of
+ * their own (issue #183): an old setup message's button must change nothing.
  */
 final class Keyboards {
 
@@ -47,11 +49,11 @@ final class Keyboards {
     }
 
     static InlineKeyboardMarkup setupExperience() {
-        return withNav(twoPerRow(experienceButtons()), true, null);
+        return withNav(twoPerRow(experienceButtons("x:")), true, null);
     }
 
     static InlineKeyboardMarkup setupInternships() {
-        return withNav(List.of(internshipButtons()), true, null);
+        return withNav(List.of(internshipButtons("i:")), true, null);
     }
 
     static InlineKeyboardMarkup setupResume() {
@@ -69,11 +71,11 @@ final class Keyboards {
     }
 
     static InlineKeyboardMarkup experience() {
-        return new InlineKeyboardMarkup(twoPerRow(experienceButtons()));
+        return new InlineKeyboardMarkup(twoPerRow(experienceButtons("px:")));
     }
 
     static InlineKeyboardMarkup internships() {
-        return new InlineKeyboardMarkup(List.of(internshipButtons()));
+        return new InlineKeyboardMarkup(List.of(internshipButtons("pi:")));
     }
 
     private static List<InlineKeyboardButton> roleButtons(Collection<RoleCategory> selected) {
@@ -92,16 +94,16 @@ final class Keyboards {
         return buttons;
     }
 
-    private static List<InlineKeyboardButton> experienceButtons() {
+    private static List<InlineKeyboardButton> experienceButtons(String prefix) {
         List<InlineKeyboardButton> buttons = new ArrayList<>();
         for (Labels.Experience e : Labels.EXPERIENCE) {
-            buttons.add(callback(e.label(), "x:" + e.code()));
+            buttons.add(callback(e.label(), prefix + e.code()));
         }
         return buttons;
     }
 
-    private static List<InlineKeyboardButton> internshipButtons() {
-        return List.of(callback("Yes, include them", "i:y"), callback("Full-time only", "i:n"));
+    private static List<InlineKeyboardButton> internshipButtons(String prefix) {
+        return List.of(callback("Yes, include them", prefix + "y"), callback("Full-time only", prefix + "n"));
     }
 
     static InlineKeyboardMarkup cancelUpload() {

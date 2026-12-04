@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -116,5 +117,53 @@ class ProfileFlowsTest {
         when(recentMatches.sendTo(5)).thenReturn(2);
 
         assertThat(flows.sendRecentMatches(active)).isEqualTo(2);
+    }
+
+    /**
+     * Issue #183: setup's experience and internships buttons work only during their own step. /prefs sent the same
+     * data, so "2–3 years" on an old setup message, tapped days later, saved 2.5 years.
+     */
+    @Test
+    void anOldSetupButtonChangesNothing() {
+        User asha = onboarded(User.Status.ACTIVE, User.Status.ACTIVE);
+        when(sessions.load(5)).thenReturn(Session.idle());
+
+        assertThat(flows.onCallback(asha, tap("x:2.5"))).isEqualTo(ProfileFlows.STALE);
+        assertThat(flows.onCallback(asha, tap("i:y"))).isEqualTo(ProfileFlows.STALE);
+
+        when(sessions.load(5)).thenReturn(new Session(State.ONBOARDING_RESUME, Draft.empty()));
+        assertThat(flows.onCallback(asha, tap("x:2.5"))).as("another step on screen").isEqualTo(ProfileFlows.STALE);
+        assertThat(flows.onCallback(asha, tap("i:y"))).as("another step on screen").isEqualTo(ProfileFlows.STALE);
+
+        verify(profiles, never()).saveAnswers(anyLong(), any(), any(), anyDouble(), anyBoolean());
+        verify(sessions, never()).save(anyLong(), any());
+        verify(recentMatches, never()).sendTo(anyLong());
+    }
+
+    @Test
+    void setupMovesOnFromItsExperienceStep() {
+        User newcomer = new User(5, 77, CHAT, "Asha", null, User.Status.ONBOARDING, null, Instant.EPOCH, null);
+        Draft draft = new Draft(List.of("backend"), List.of("blr"), null, null, 99L);
+        when(sessions.load(5)).thenReturn(new Session(State.ONBOARDING_EXPERIENCE, draft));
+
+        assertThat(flows.onCallback(newcomer, tap("x:2.5"))).isNull();
+
+        verify(sessions).save(5, new Session(State.ONBOARDING_INTERNSHIPS, draft.withYears(2.5)));
+    }
+
+    /** Issue #183: the /prefs pickers send px: and pi:, which save on the tap and look for new matches. */
+    @Test
+    void thePrefsPickersSaveOnTheTap() {
+        User asha = onboarded(User.Status.ACTIVE, User.Status.ACTIVE);
+        when(sessions.load(5)).thenReturn(Session.idle());
+        when(profiles.saveAnswers(eq(5L), any(), any(), anyDouble(), anyBoolean())).thenReturn(profile);
+
+        assertThat(flows.onCallback(asha, tap("px:1.5"))).isEqualTo("Saved.");
+        assertThat(flows.onCallback(asha, tap("pi:y"))).isEqualTo("Saved.");
+        assertThat(flows.onCallback(asha, tap("px:9"))).isEqualTo(ProfileFlows.STALE);
+
+        verify(profiles).saveAnswers(eq(5L), eq(List.of(RoleCategory.BACKEND)), any(), eq(1.5), eq(false));
+        verify(profiles).saveAnswers(eq(5L), eq(List.of(RoleCategory.BACKEND)), any(), eq(0.0), eq(true));
+        verify(recentMatches, times(2)).sendTo(5);
     }
 }
