@@ -1,5 +1,6 @@
 package io.github.yuvrajtiwary.earlybird.ops;
 
+import io.github.yuvrajtiwary.earlybird.common.RequestPaths;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import jakarta.servlet.FilterChain;
@@ -11,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.Locale;
 import java.util.function.Supplier;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -34,9 +36,14 @@ class MetricsAccess extends OncePerRequestFilter {
         this.configuredToken = token;
     }
 
+    /**
+     * Judged on the decoded, normalised path that routing uses (issue #184): the raw URI of
+     * {@code /actuator/%70rometheus} doesn't start with {@link #PATH}, yet it reaches the endpoint. Case is ignored,
+     * so the guard covers more than routing does, never less.
+     */
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !request.getRequestURI().startsWith(PATH);
+        return !RequestPaths.of(request).toLowerCase(Locale.ROOT).startsWith(PATH);
     }
 
     @Override

@@ -3,6 +3,7 @@ package io.github.yuvrajtiwary.earlybird.web;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.github.yuvrajtiwary.earlybird.common.AdminAlerts;
+import io.github.yuvrajtiwary.earlybird.common.RequestPaths;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -34,7 +35,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *   <li><b>Never limited:</b> Telegram's webhook (secret-checked), {@code /internal/*} (QStash-signed) and
  *       {@code /actuator/*} (Render's health checks; the metrics need a token).
  * </ul>
- * Buckets per address live in a bounded cache, so a flood from many addresses can't grow memory without limit.
+ * Paths are judged decoded and normalised ({@link RequestPaths}), as routing sees them, so {@code /actuator;x/...}
+ * can't pass for an exempt path or slip past one (issue #184). Buckets per address live in a bounded cache, so a flood from many addresses can't grow memory without limit.
  */
 class TrafficLimits extends OncePerRequestFilter {
 
@@ -77,14 +79,14 @@ class TrafficLimits extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = RequestPaths.of(request);
         return path.startsWith("/telegram/") || path.startsWith("/internal/") || path.startsWith("/actuator/");
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        Kind kind = kindOf(request.getRequestURI());
+        Kind kind = kindOf(RequestPaths.of(request));
         long now = nanoTime.getAsLong();
         if (!(kind == Kind.IMAGE && isTelegramPreview(request))) {
             String address = clientAddress(request);
