@@ -175,7 +175,7 @@ class ResumeUpload {
             }
             ResumeFacts facts;
             try {
-                facts = analyzer.analyze(bytes);
+                facts = analyze(user.id(), bytes);
             } catch (ResumeException e) {
                 log.info("Resume not read for user {}: {}", user.id(), e.reason());
                 reply(chatId, reading, Texts.resumeProblem(e.reason()), null);
@@ -189,18 +189,54 @@ class ResumeUpload {
     }
 
     /**
+     * Issue #183: the limits count resumes Gemini reads, so one it never reads gives both tokens back: a scanned,
+     * locked, broken or stuck PDF, and a day whose Gemini budget is used up. The tokens are still taken before the
+     * PDF is read, so someone over their limit hears so at once instead of their file taking the reader's one turn.
+     * A call Gemini failed keeps them: it may have been sent and counted, and a file that always fails it must not be
+     * free to send again and again.
+     */
+    private ResumeFacts analyze(long userId, byte[] pdf) throws ResumeException {
+        String text;
+        try {
+            text = analyzer.readText(pdf);
+        } catch (ResumeException | RuntimeException e) {
+            giveBack(userId);
+            throw e;
+        }
+        try {
+            return analyzer.parse(text);
+        } catch (ResumeException e) {
+            if (e.reason() == ResumeException.Reason.AI_BUDGET_USED_UP) {
+                giveBack(userId);
+            }
+            throw e;
+        }
+    }
+
+    /**
      * Null if this person's new resume may go to Gemini now (and takes it from both limits); otherwise what to tell
      * them. A file already read never gets here: it costs nothing.
      */
     String refusal(long userId) {
-        Duration wait = limiter.tryAcquire(ALL_USERS_KEY + ":" + userId, PER_USER);
+        Duration wait = limiter.tryAcquire(perUserKey(userId), PER_USER);
         if (!wait.isZero()) {
             return Texts.resumeLimit(wait);
         }
         if (!limiter.tryAcquire(ALL_USERS_KEY, ALL_USERS).isZero()) {
+            limiter.giveBack(perUserKey(userId), PER_USER); // everyone's limit said no, not theirs (issue #183)
             return Texts.resumeProblem(ResumeException.Reason.AI_BUDGET_USED_UP);
         }
         return null;
+    }
+
+    /** Undoes {@link #refusal}'s tokens for a resume Gemini didn't read. */
+    private void giveBack(long userId) {
+        limiter.giveBack(perUserKey(userId), PER_USER);
+        limiter.giveBack(ALL_USERS_KEY, ALL_USERS);
+    }
+
+    private static String perUserKey(long userId) {
+        return ALL_USERS_KEY + ":" + userId;
     }
 
     /** Turns the "Reading your resume…" notice into {@code html}; sends it new if that edit fails. */

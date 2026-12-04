@@ -44,7 +44,7 @@ class ResumeAnalyzerTest {
 
     @Test
     void contactDetailsAreRemovedBeforeAnythingIsSentToGemini() throws Exception {
-        analyzer.analyze(TestPdfs.withLines(TestPdfs.FAKE_RESUME));
+        analyze(analyzer, TestPdfs.withLines(TestPdfs.FAKE_RESUME));
 
         assertThat(parser.sent.get())
                 .contains("Spring Boot", "CGPA 8.4")
@@ -56,6 +56,7 @@ class ResumeAnalyzerTest {
         assertReason(TestPdfs.withLines(List.of()), Reason.NO_TEXT);
         assertReason(TestPdfs.pages(List.of(List.of("hidden")), "pw"), Reason.PASSWORD_PROTECTED);
         assertReason("just text".getBytes(StandardCharsets.UTF_8), Reason.NOT_A_PDF);
+        assertThat(parser.sent.get()).as("issue #183: these never reach Gemini").isNull();
     }
 
     @Test
@@ -78,15 +79,20 @@ class ResumeAnalyzerTest {
         }, Duration.ofSeconds(5));
 
         for (ResumeAnalyzer broken : List.of(castFails, nestedTooDeep)) {
-            assertThatThrownBy(() -> broken.analyze(new byte[1])).isInstanceOfSatisfying(ResumeException.class,
+            assertThatThrownBy(() -> broken.readText(new byte[1])).isInstanceOfSatisfying(ResumeException.class,
                     e -> assertThat(e.reason()).isEqualTo(Reason.NOT_A_PDF));
         }
         assertThat(parser.sent.get()).as("nothing went to Gemini").isNull();
     }
 
     private void assertReason(byte[] pdf, Reason reason) {
-        assertThatThrownBy(() -> analyzer.analyze(pdf))
+        assertThatThrownBy(() -> analyze(analyzer, pdf))
                 .isInstanceOfSatisfying(ResumeException.class, e -> assertThat(e.reason()).isEqualTo(reason));
+    }
+
+    /** Both steps, as the bot takes them. */
+    private static ResumeFacts analyze(ResumeAnalyzer analyzer, byte[] pdf) throws ResumeException {
+        return analyzer.parse(analyzer.readText(pdf));
     }
 
     /**
@@ -113,11 +119,11 @@ class ResumeAnalyzerTest {
         }, Duration.ofMillis(100));
 
         long start = System.nanoTime();
-        assertThatThrownBy(() -> slow.analyze(new byte[1]))
+        assertThatThrownBy(() -> analyze(slow, new byte[1]))
                 .isInstanceOfSatisfying(ResumeException.class, e -> assertThat(e.reason()).isEqualTo(Reason.TOO_SLOW));
         assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
 
-        assertThatThrownBy(() -> slow.analyze(new byte[1])).as("while the first still runs")
+        assertThatThrownBy(() -> analyze(slow, new byte[1])).as("while the first still runs")
                 .isInstanceOfSatisfying(ResumeException.class,
                         e -> assertThat(e.reason()).isEqualTo(Reason.READER_BUSY));
 
@@ -125,7 +131,7 @@ class ResumeAnalyzerTest {
         ResumeFacts facts = null;
         for (int i = 0; i < 50 && facts == null; i++) { // the abandoned read ends and gives its turn back
             try {
-                facts = slow.analyze(new byte[1]);
+                facts = analyze(slow, new byte[1]);
             } catch (ResumeException e) {
                 assertThat(e.reason()).isEqualTo(Reason.READER_BUSY);
                 Thread.sleep(20);
@@ -140,7 +146,7 @@ class ResumeAnalyzerTest {
         ResumeAnalyzer quick = new ResumeAnalyzer(parser,
                 pdf -> "Java developer with Spring Boot, SQL and three years of backend work", Duration.ofSeconds(5));
         for (int i = 0; i < 200; i++) {
-            assertThat(quick.analyze(new byte[1]).skills()).contains("Java");
+            assertThat(analyze(quick, new byte[1]).skills()).contains("Java");
         }
     }
 }

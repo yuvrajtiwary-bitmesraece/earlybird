@@ -13,7 +13,7 @@ import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
 /**
  * The resume pipeline: PDF → text (limited) → contact details removed → Gemini → {@link ResumeFacts}.
  * Nothing is written to disk except PDFBox's own temp scratch files, which it deletes; the text lives only
- * in memory for the length of this call.
+ * in memory, from {@link #readText} to {@link #parse}.
  *
  * <p>Issue #141: a PDF still being read after {@link #EXTRACT_TIMEOUT} is abandoned at once; PDFBox ignores
  * interrupts, so its thread may run on, and until it ends no other PDF is read ("lots of resumes are being read").
@@ -63,14 +63,22 @@ public class ResumeAnalyzer {
         this.timeout = timeout;
     }
 
-    public ResumeFacts analyze(byte[] pdf) throws ResumeException {
+    /**
+     * The PDF's text with contact details removed, ready for {@link #parse}. In two steps (issue #183) so the bot
+     * can tell a resume Gemini never saw, which costs nothing against its resume limits, from one it read.
+     */
+    public String readText(byte[] pdf) throws ResumeException {
         String text = extractWithTimeout(pdf);
         if (text.strip().length() < 30) {
             throw new ResumeException(ResumeException.Reason.NO_TEXT, "no extractable text (scanned image?)");
         }
-        String clean = ContactStripper.strip(text);
+        return ContactStripper.strip(text);
+    }
+
+    /** Gemini reads the facts from {@code cleanText}, which {@link #readText} returned. */
+    public ResumeFacts parse(String cleanText) throws ResumeException {
         try {
-            return parser.parse(clean);
+            return parser.parse(cleanText);
         } catch (GeminiException e) {
             throw new ResumeException(e.kind() == GeminiException.Kind.BUDGET_EXHAUSTED
                     ? ResumeException.Reason.AI_BUDGET_USED_UP

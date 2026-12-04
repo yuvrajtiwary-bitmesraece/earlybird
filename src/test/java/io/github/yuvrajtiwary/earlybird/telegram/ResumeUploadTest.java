@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +20,7 @@ import io.github.yuvrajtiwary.earlybird.persistence.User;
 import io.github.yuvrajtiwary.earlybird.profiles.ProfileService;
 import io.github.yuvrajtiwary.earlybird.profiles.ResumeAnalyzer;
 import io.github.yuvrajtiwary.earlybird.profiles.ResumeAnalyzer.ResumeException;
+import io.github.yuvrajtiwary.earlybird.profiles.ResumeAnalyzer.ResumeException.Reason;
 import io.github.yuvrajtiwary.earlybird.profiles.ResumeFacts;
 import io.github.yuvrajtiwary.earlybird.support.MutableClock;
 import io.github.yuvrajtiwary.earlybird.telegram.Session.Draft;
@@ -72,7 +74,7 @@ class ResumeUploadTest {
 
         verify(api).sendMessage(CHAT, Texts.resumeBusy(), null);
         verify(api, never()).getFile(anyString());
-        verify(analyzer, never()).analyze(any());
+        verify(analyzer, never()).readText(any());
     }
 
     @Test
@@ -92,7 +94,8 @@ class ResumeUploadTest {
     @Test
     void anUnexpectedFailureStillGetsAnAnswer() throws Exception {
         aNewResumeArrives();
-        when(analyzer.analyze(any())).thenReturn(new ResumeFacts(List.of("Java"), 0.0, 2026, List.of()));
+        when(analyzer.readText(any())).thenReturn("Java developer with Spring Boot");
+        when(analyzer.parse(anyString())).thenReturn(new ResumeFacts(List.of("Java"), 0.0, 2026, List.of()));
         doThrow(new IllegalStateException("the database is down")).when(profiles).applyResume(eq(5L), any(), anyString());
         Semaphore gate = new Semaphore(1);
 
@@ -131,5 +134,54 @@ class ResumeUploadTest {
                 .isEqualTo(Texts.resumeProblem(ResumeException.Reason.AI_BUDGET_USED_UP));
         clock.advance(Duration.ofMinutes(15)); // 100 a day is one every 14.4 minutes
         assertThat(upload.refusal(42)).isNull();
+    }
+
+    /**
+     * Issue #183: only a resume Gemini read counts. A scanned, locked, broken or stuck PDF, or a day whose AI budget
+     * is spent, gives both tokens back; one Gemini failed keeps them, since that call may have been sent.
+     */
+    @Test
+    void onlyAResumeGeminiReadCountsAgainstTheLimits() throws Exception {
+        aNewResumeArrives();
+        ResumeUpload upload = upload(new Semaphore(1));
+        when(analyzer.readText(any()))
+                .thenThrow(new ResumeException(Reason.NO_TEXT, "scanned"))
+                .thenThrow(new ResumeException(Reason.PASSWORD_PROTECTED, "locked"))
+                .thenThrow(new ResumeException(Reason.NOT_A_PDF, "broken"))
+                .thenThrow(new ResumeException(Reason.TOO_SLOW, "stuck"))
+                .thenReturn("Java developer with Spring Boot");
+        when(analyzer.parse(anyString()))
+                .thenThrow(new ResumeException(Reason.AI_BUDGET_USED_UP, "used up"))
+                .thenThrow(new ResumeException(Reason.AI_BUSY, "503"));
+
+        for (int i = 0; i < 6; i++) {
+            upload.onDocument(user, pdf);
+        }
+
+        verify(analyzer, times(2)).parse(anyString());
+        assertThat(upload.refusal(5)).isNull();
+        assertThat(upload.refusal(5)).isNull();
+        assertThat(upload.refusal(5)).as("the one Gemini failed counted").startsWith("You've sent a few new resumes");
+        for (long other = 100; other < 137; other++) { // 40 - the AI_BUSY one - the two above
+            assertThat(upload.refusal(other)).isNull();
+        }
+        assertThat(upload.refusal(200)).isEqualTo(Texts.resumeProblem(Reason.AI_BUDGET_USED_UP));
+    }
+
+    /** Issue #183: when everyone's limit says no, the person's own three stay. */
+    @Test
+    void everyonesLimitDoesNotUseUpYourOwn() {
+        ResumeUpload upload = upload(new Semaphore(1));
+        for (long other = 100; other < 140; other++) {
+            assertThat(upload.refusal(other)).isNull();
+        }
+        for (int i = 0; i < 3; i++) {
+            assertThat(upload.refusal(5)).isEqualTo(Texts.resumeProblem(Reason.AI_BUDGET_USED_UP));
+        }
+
+        clock.advance(Duration.ofHours(1)); // about 4 more for everyone; a person's own takes 8 hours to come back
+        for (int i = 0; i < 3; i++) {
+            assertThat(upload.refusal(5)).as("resume %d", i + 1).isNull();
+        }
     }
 }
