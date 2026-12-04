@@ -67,6 +67,16 @@ jobs:
             python -I scripts/logos/fetch_images.py reports/discovery/wikidata.json reports/discovery/raw
             java -Djava.awt.headless=true scripts/logos/LogoCards.java reports/discovery/new-boards.csv \
               reports/discovery/raw src/main/resources/static/logos
+            # The job lists' tiles too (issue #179; required since #94), cut from the new cards only, so the
+            # pull request doesn't rewrite every existing tile.
+            mkdir -p reports/discovery/cards
+            tail -n +2 reports/discovery/new-boards.csv | cut -d, -f3 | while read -r domain; do
+              if [ -n "$domain" ] && [ -f "src/main/resources/static/logos/$domain.png" ]; then
+                cp "src/main/resources/static/logos/$domain.png" reports/discovery/cards/
+              fi
+            done
+            java -Djava.awt.headless=true scripts/logos/LogoThumbs.java reports/discovery/cards \
+              src/main/resources/static/logos/mini
           fi
 
       - name: The lists and logo cards are consistent

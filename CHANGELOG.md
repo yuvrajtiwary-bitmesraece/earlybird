@@ -15,6 +15,8 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
 ## [Unreleased]
 
 ### Added
+- 11 more companies found by December's board discovery, among them AlphaSense, AlphaGrep Securities, Celigo,
+  MoonPay, Mistral, Backblaze and TranZact ([#179](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/179)).
 - Product and program managers, data and business analysts, and engineering managers are job families you can
   pick, so their jobs reach you: Associate Product Manager, Product Analyst, Business Analyst, Program Manager,
   Engineering Manager and the like. About 580 open jobs of these kinds were already in the feed, unseen
@@ -125,6 +127,8 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- Monthly board discovery no longer fails after finding companies: it cuts their list tiles as well as their logo
+  cards ([#179](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/179)).
 - When Workday's pause after a 429 ends, the boards it held back come back over five ticks instead of all in the
   same second, which had set off the next 429 straight away. A company added on its own, like agilon health, gets
   its first Workday check before the boards of a big batch added earlier

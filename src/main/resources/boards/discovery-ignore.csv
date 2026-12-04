@@ -2,3 +2,4 @@
 # listed, a board that isn't really a company, or one that only posts jobs we can't match. Add a reason as a comment.
 source,token
 greenhouse,coupanginternal  # Coupang's internal-transfer board: outsiders can't apply
+keka,thf  # The Hans Foundation, an NGO: 1 tech job among 125 (issue #179)
