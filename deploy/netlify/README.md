@@ -31,4 +31,8 @@ allowance.
 - **Shared per-address limit:** Render's per-address limits (issue #56) see Netlify's servers, not each visitor. So
   everyone who comes through Netlify shares one address's burst of 60 pages and then 1 a second. That's fine for a
   shared link, but if traffic through Netlify grows, the app should trust the visitor's address from a signed Netlify
-  proxy header.
+  proxy header. The files a page pulls in (logo tiles, pictures, stylesheet, script, icons) have their own allowance
+  of 300 and then 5 a second (issue #184), since /live alone links about 60 tiles.
+- **Edge caching:** Netlify doesn't keep proxied files for a plain `Cache-Control`. So the app repeats a year-long,
+  immutable one in `Netlify-CDN-Cache-Control` (issue #184), and Netlify can serve the versioned cards, logos, tiles
+  and pictures from its edge without asking Render again.

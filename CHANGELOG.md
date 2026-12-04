@@ -129,6 +129,9 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- The operator-only metrics page can't be reached without its token through an encoded address any more, and a
+  first visit to /live no longer loses logo tiles to the per-address limit. Netlify can now keep the tiles, cards
+  and pictures on its edge ([#184](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/184)).
 - Monthly board discovery no longer fails after finding companies: it cuts their list tiles as well as their logo
   cards ([#179](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/179)).
 - When Workday's pause after a 429 ends, the boards it held back come back over five ticks instead of all in the

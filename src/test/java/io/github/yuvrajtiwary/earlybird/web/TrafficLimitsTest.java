@@ -87,17 +87,51 @@ class TrafficLimitsTest {
         assertThat(get("/stats", "203.0.113.5", null).getStatus()).isEqualTo(200); // pages have their own bucket
     }
 
-    /** Issue #94: a job list shows up to 50 small logo tiles at once, so they share the page limits. */
+    /**
+     * Issue #184: a first visit to /live pulls in the page, its stylesheet, script and icon, and up to 100 logo tiles
+     * (issue #94). They have their own, roomier allowance, so none is refused and the page burst stays untouched.
+     */
     @Test
-    void logoTilesInJobListsCountAsPages() throws Exception {
-        assertThat(TrafficLimits.kindOf("/logos/mini/acme.com.png")).isEqualTo(TrafficLimits.Kind.PAGE);
+    void theFilesAPagePullsInHaveTheirOwnRoomierAllowance() throws Exception {
+        assertThat(TrafficLimits.kindOf("/logos/mini/acme.com.png")).isEqualTo(TrafficLimits.Kind.STATIC);
+        assertThat(TrafficLimits.kindOf("/img/stripe-card.png")).isEqualTo(TrafficLimits.Kind.STATIC);
+        assertThat(TrafficLimits.kindOf("/style.css")).isEqualTo(TrafficLimits.Kind.STATIC);
+        assertThat(TrafficLimits.kindOf("/live.js")).isEqualTo(TrafficLimits.Kind.STATIC);
+        assertThat(TrafficLimits.kindOf("/favicon.ico")).isEqualTo(TrafficLimits.Kind.STATIC);
         assertThat(TrafficLimits.kindOf("/logos/acme.com.png")).isEqualTo(TrafficLimits.Kind.IMAGE);
         assertThat(TrafficLimits.kindOf("/cards/welcome.png")).isEqualTo(TrafficLimits.Kind.IMAGE);
-        // Issue #98: the home page's own pictures are part of the page, not the alerts' image budget.
-        assertThat(TrafficLimits.kindOf("/img/stripe-card.png")).isEqualTo(TrafficLimits.Kind.PAGE);
-        for (int i = 0; i < 50; i++) {
-            assertThat(get("/logos/mini/acme" + i + ".com.png", "203.0.113.9", null).getStatus()).isEqualTo(200);
+        assertThat(TrafficLimits.kindOf("/live")).isEqualTo(TrafficLimits.Kind.PAGE);
+
+        assertThat(get("/live", "203.0.113.9", null).getStatus()).isEqualTo(200);
+        for (String file : new String[] {"/style.css", "/live.js", "/favicon.ico"}) {
+            assertThat(get(file, "203.0.113.9", null).getStatus()).isEqualTo(200);
         }
+        for (int i = 0; i < 100; i++) {
+            assertThat(get("/logos/mini/acme" + i + ".com.png", "203.0.113.9", null).getStatus())
+                    .as("tile %d", i + 1).isEqualTo(200);
+        }
+        for (int i = 0; i < 59; i++) { // the rest of the page burst is still there
+            assertThat(get("/live", "203.0.113.9", null).getStatus()).as("page %d", i + 2).isEqualTo(200);
+        }
+
+        int left = (int) TrafficLimits.STATIC_PER_ADDRESS.capacity() - 103;
+        for (int i = 0; i < left; i++) {
+            get("/logos/mini/more" + i + ".com.png", "203.0.113.9", null);
+        }
+        MockHttpServletResponse refused = get("/logos/mini/last.com.png", "203.0.113.9", null);
+        assertThat(refused.getStatus()).isEqualTo(429);
+        assertThat(meters.counter("earlybird.web.refused", "kind", "static", "scope", "address").count()).isEqualTo(1);
+    }
+
+    /** Issue #184: a path is judged as routing sees it, so a {@code ;} or {@code ..} can't dress it up as exempt. */
+    @Test
+    void pathsAreJudgedDecodedAndNormalised() throws Exception {
+        for (int i = 0; i < 60; i++) {
+            get("/live", "203.0.113.5", null);
+        }
+        assertThat(get("/actuator/..;/live", "203.0.113.5", null).getStatus()).isEqualTo(429);
+        assertThat(get("/internal/../live", "203.0.113.5", null).getStatus()).isEqualTo(429);
+        assertThat(get("/actuator/health/liveness", "203.0.113.5", null).getStatus()).isEqualTo(200);
     }
 
     @Test

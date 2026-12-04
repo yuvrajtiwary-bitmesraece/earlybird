@@ -97,6 +97,12 @@ class WebConfig {
         };
     }
 
+    /** Issue #184: repeats a year-long Cache-Control for Netlify's edge, which ignores the plain header on proxies. */
+    @Bean
+    EdgeCaching edgeCaching() {
+        return new EdgeCaching();
+    }
+
     /**
      * Spec 3.12's headers on every response. The CSP allows only this site's own files: no inline scripts or
      * styles, no external fonts or trackers, and no framing (clickjacking).
