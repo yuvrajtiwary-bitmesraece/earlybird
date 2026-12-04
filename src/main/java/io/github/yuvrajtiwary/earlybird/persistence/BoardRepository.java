@@ -229,11 +229,15 @@ public class BoardRepository {
         return jdbc.sql("select * from boards where not enabled order by id").query(BoardRepository::map).list();
     }
 
-    /** A disabled board answered again: back to normal checks from the next tick. */
+    /**
+     * A disabled board answered again: back to checks from the next tick. Issue #190: its next check is a first check
+     * again (a baseline), since the jobs posted while it was off aren't new: only those published in the last 48
+     * hours go out. A regular check sent every one of them as found minutes ago, days or weeks late.
+     */
     public void reEnable(long id, Instant now) {
         jdbc.sql("""
                         update boards set enabled = true, consecutive_failures = 0, consecutive_empty_checks = 0,
-                            last_error = null, next_check_at = :now
+                            last_error = null, next_check_at = :now, last_success_at = null, etag = null
                         where id = :id
                         """)
                 .param("now", Sql.ts(now)).param("id", id).update();

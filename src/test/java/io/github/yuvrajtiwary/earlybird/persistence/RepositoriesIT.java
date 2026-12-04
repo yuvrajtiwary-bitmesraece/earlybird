@@ -345,6 +345,7 @@ class RepositoriesIT {
     void aFailingBoardBacksOffThenIsDisabled() {
         Board board = newBoard();
         Instant now = Instant.parse("2026-11-27T08:00:00Z");
+        boards.recordSuccess(board.id(), now.minusSeconds(86_400), 12, "W/\"1\"");
         long[] expectedWaits = {180, 360, 720, 1440, 2880, 3600, 3600};
         for (long wait : expectedWaits) {
             assertThat(boards.recordFailure(board.id(), now, "HTTP 503")).isFalse();
@@ -367,6 +368,9 @@ class RepositoriesIT {
         assertThat(back.enabled()).isTrue();
         assertThat(back.consecutiveFailures()).isZero();
         assertThat(boards.findDue(now)).extracting(Board::id).contains(board.id());
+        // Issue #190: its next check is a baseline, so the jobs posted while it was off don't go out as new.
+        assertThat(back.lastSuccessAt()).isNull();
+        assertThat(back.etag()).isNull();
     }
 
     /** Issue #124: a board its source didn't ask, during a pause after a 429, waits for the pause and nothing else. */
