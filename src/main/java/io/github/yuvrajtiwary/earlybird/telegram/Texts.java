@@ -145,6 +145,13 @@ final class Texts {
         return text.append("\n<i>/jobs best matches · /prefs change anything · /help all commands</i>").toString();
     }
 
+    /** /start while alerts are paused (issue #183): /start doesn't switch them back on, so it mustn't say they're on. */
+    static String alertsPaused(Profile p) {
+        return "<b>Alerts are paused</b>\n\n" + profileCard(p) + "\n\n"
+                + "I'll stay quiet until you send /unpause."
+                + "\n<i>/jobs best matches · /prefs change anything · /help all commands</i>";
+    }
+
     // ------------------------------------------------------------------------------------ preferences
 
     static String prefs(Profile p) {
@@ -358,6 +365,11 @@ final class Texts {
     /** Another resume is being read and this one waited its turn too long (issue #56). */
     static String resumeBusy() {
         return "Lots of resumes are being read right now. Please send yours again in a minute.";
+    }
+
+    /** Reading a resume failed in a way we didn't foresee (issue #183): a bug or the database, not the file. */
+    static String resumeFailed() {
+        return "I couldn't read your resume just now. Please send it again in a minute.";
     }
 
     /** This person has sent several new resumes today (issue #131); {@code wait} until the next can be read. */

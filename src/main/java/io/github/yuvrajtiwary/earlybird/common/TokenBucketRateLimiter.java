@@ -36,14 +36,7 @@ public final class TokenBucketRateLimiter implements RateLimiter {
         long now = clock.millis();
         Duration[] wait = new Duration[1];
         buckets.compute(key, (k, bucket) -> {
-            double tokens;
-            if (bucket == null) {
-                tokens = bandwidth.capacity();
-            } else {
-                long elapsed = Math.max(0, now - bucket.updatedAtMillis()); // ignore clock steps backwards
-                tokens = Math.min(bandwidth.capacity(),
-                        bucket.tokens() + elapsed * bandwidth.refillPerSecond() / 1000.0);
-            }
+            double tokens = bucket == null ? bandwidth.capacity() : refilled(bucket, now, bandwidth);
             if (tokens >= 1.0) {
                 wait[0] = Duration.ZERO;
                 return bucket(tokens - 1.0, now, bandwidth);
@@ -59,6 +52,19 @@ public final class TokenBucketRateLimiter implements RateLimiter {
             sweep(now);
         }
         return wait[0];
+    }
+
+    @Override
+    public void giveBack(String key, Bandwidth bandwidth) {
+        long now = clock.millis();
+        // A missing bucket is a full one (it was swept), so there is nothing to put back.
+        buckets.computeIfPresent(key, (k, bucket) ->
+                bucket(Math.min(bandwidth.capacity(), refilled(bucket, now, bandwidth) + 1.0), now, bandwidth));
+    }
+
+    private static double refilled(Bucket bucket, long now, Bandwidth bandwidth) {
+        long elapsed = Math.max(0, now - bucket.updatedAtMillis()); // ignore clock steps backwards
+        return Math.min(bandwidth.capacity(), bucket.tokens() + elapsed * bandwidth.refillPerSecond() / 1000.0);
     }
 
     private static Bucket bucket(double tokens, long now, Bandwidth bandwidth) {

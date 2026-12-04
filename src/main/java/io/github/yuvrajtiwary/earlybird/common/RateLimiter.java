@@ -16,6 +16,12 @@ public interface RateLimiter {
      */
     Duration tryAcquire(String key, Bandwidth bandwidth);
 
+    /**
+     * Puts back a token that {@link #tryAcquire} took for work that then didn't happen, never past capacity. For a
+     * limit on work done rather than on attempts: a resume that never reached Gemini costs nothing (issue #183).
+     */
+    void giveBack(String key, Bandwidth bandwidth);
+
     /** Blocks until a token is taken. Fine on virtual threads, where sleeping doesn't hold a platform thread. */
     default void acquire(String key, Bandwidth bandwidth) throws InterruptedException {
         Duration wait;

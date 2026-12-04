@@ -19,6 +19,20 @@ class CommandsTest {
         assertThat(Commands.parse(null)).isNull();
     }
 
+    /** Issue #183: a line break or a no-break space ends the command as a space does. */
+    @Test
+    void anySpaceEndsTheCommand() {
+        assertThat(Commands.parse("/skills\nadd Kafka")).isEqualTo(new Command("skills", "add Kafka"));
+        assertThat(Commands.parse("/skills add Kafka ")).isEqualTo(new Command("skills", "add Kafka"));
+        assertThat(Commands.parse("/skills@EarlyBirdJobsBot\t\nadd Kafka,\nDocker"))
+                .isEqualTo(new Command("skills", "add Kafka,\nDocker"));
+        assertThat(Commands.parse("/start ")).isEqualTo(new Command("start", ""));
+
+        var add = Commands.parseSkills("add Kafka, Docker");
+        assertThat(add.action()).isEqualTo(Action.ADD);
+        assertThat(add.skills()).containsExactly("Kafka", "Docker");
+    }
+
     @Test
     void parsesSkillEdits() {
         var add = Commands.parseSkills("add Kafka, Docker ,  Spring Boot");

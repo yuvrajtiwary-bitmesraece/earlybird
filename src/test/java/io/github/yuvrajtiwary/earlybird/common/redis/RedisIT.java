@@ -78,6 +78,33 @@ class RedisIT {
         assertThat(two.tryAcquire("tg:global", bw)).isZero();
     }
 
+    /** Issue #183: a token put back by one process can be taken by another, and never past capacity. */
+    @Test
+    void aTokenGivenBackIsSharedAndCapacityHolds() {
+        RedisRateLimiter one = limiter();
+        RedisRateLimiter two = limiter();
+        Bandwidth resumes = new Bandwidth(3, 3 / 86_400.0);
+        for (int i = 0; i < 3; i++) {
+            assertThat(one.tryAcquire("bot:resumes:it", resumes)).isZero();
+        }
+        assertThat(two.tryAcquire("bot:resumes:it", resumes)).isPositive();
+
+        one.giveBack("bot:resumes:it", resumes);
+        assertThat(two.tryAcquire("bot:resumes:it", resumes)).isZero();
+
+        for (int i = 0; i < 5; i++) {
+            two.giveBack("bot:resumes:it", resumes);
+        }
+        int granted = 0;
+        while (one.tryAcquire("bot:resumes:it", resumes).isZero()) {
+            granted++;
+        }
+        assertThat(granted).isEqualTo(3);
+
+        one.giveBack("bot:resumes:never-taken", resumes); // no bucket yet: nothing to put back, and none is made
+        assertThat(redis.hasKey(guard.key("rl:bot:resumes:never-taken"))).isFalse();
+    }
+
     @Test
     void theLuaScriptIsAtomicUnderConcurrency() throws Exception {
         RedisRateLimiter shared = limiter();

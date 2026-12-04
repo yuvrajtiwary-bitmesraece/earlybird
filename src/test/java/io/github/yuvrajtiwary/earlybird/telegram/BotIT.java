@@ -182,11 +182,17 @@ class BotIT {
         send(tap("p:locs"));
         send(tap("l:pune"));
         send(tap("l:done"));
+        send(tap("p:exp"));
+        send(tap("px:1.5"));
+        send(tap("p:intern"));
+        send(tap("pi:y"));
 
         await().untilAsserted(() -> {
             Profile p = profileOf();
             assertThat(p.minScore()).isEqualTo(70);
             assertThat(p.cities()).containsExactlyInAnyOrder("Bengaluru", "Pune");
+            assertThat(p.yearsExperience()).isEqualTo(1.5);
+            assertThat(p.includeInternships()).isTrue();
         });
     }
 
@@ -261,10 +267,19 @@ class BotIT {
         onboardWithoutResume();
 
         send(tap("r:backend")); // from the onboarding message, long finished
+        send(tap("x:2.5")); // issue #183: these two used to change the profile, as /prefs sent the same data
+        send(tap("i:y"));
+        send(message("/prefs"));
+        send(tap("p:score"));
+        send(tap("s:70")); // a user's updates are handled in order, so this one comes after the old taps
 
-        await().untilAsserted(() -> fake.verify(postRequestedFor(urlPathMatching("/bot[^/]+/answerCallbackQuery"))
-                .withRequestBody(matchingJsonPath("$.text", equalTo(ProfileFlows.STALE)))));
-        assertThat(profileOf().roles()).containsExactly(RoleCategory.BACKEND);
+        await().untilAsserted(() -> assertThat(profileOf().minScore()).isEqualTo(70));
+        fake.verify(postRequestedFor(urlPathMatching("/bot[^/]+/answerCallbackQuery"))
+                .withRequestBody(matchingJsonPath("$.text", equalTo(ProfileFlows.STALE))));
+        Profile p = profileOf();
+        assertThat(p.roles()).containsExactly(RoleCategory.BACKEND);
+        assertThat(p.yearsExperience()).isZero();
+        assertThat(p.includeInternships()).isFalse();
     }
 
     // ------------------------------------------------------------------------------------------ helpers
