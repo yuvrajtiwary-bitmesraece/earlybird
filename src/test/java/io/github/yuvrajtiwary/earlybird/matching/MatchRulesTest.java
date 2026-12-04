@@ -188,6 +188,16 @@ class MatchRulesTest {
         assertThat(MatchRules.evaluate(manager, junior)).isEmpty();
     }
 
+    /** Issue #188: without skills (resume skipped) every job that lists some scored at most 35: nothing at all. */
+    @Test
+    void aProfileWithoutSkillsCountsAsHalfASkillMatch() {
+        PostingTags j = job(Seniority.JUNIOR, 0.0, true, EmploymentType.FULL_TIME, WorkMode.ONSITE, RemoteScope.UNKNOWN,
+                List.of("Bengaluru"), List.of("IN"), List.of("Java", "Kafka"));
+        Profile noSkills = user(List.of("Bengaluru"), false, false, 0, false, List.of());
+        // 0.65*0.5 + 0.20*1.0 + 0.15*1.0 = 0.675
+        assertThat(MatchRules.evaluate(j, noSkills).orElseThrow().score()).isEqualTo(68);
+    }
+
     // ------------------------------------------------------------------------------------------ employment, role, routing
 
     @Test

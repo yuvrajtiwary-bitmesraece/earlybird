@@ -66,7 +66,9 @@ public final class MatchRules {
         for (String skill : jobSkills) {
             (mine.contains(skill.toLowerCase(Locale.ROOT)) ? matched : missing).add(skill);
         }
-        double skillRatio = jobSkills.isEmpty() ? 0.5 : (double) matched.size() / jobSkills.size();
+        // 0.5 when either side lists no skills: nothing to compare. Issue #188: a profile without skills (the resume
+        // step skipped) scored 0 on every job that lists some, at most 35 in all, below the digest floor.
+        double skillRatio = jobSkills.isEmpty() || mine.isEmpty() ? 0.5 : (double) matched.size() / jobSkills.size();
         // round(100 × (0.65 × skills + 0.20 × experience + 0.15 × location)), with whole-number weights and a tiny
         // epsilon: 0.20 × 0.7 is 0.13999999999999999 in binary, which would round a true 58.5 down to 58.
         int score = (int) Math.round(65 * skillRatio + 20 * experience + 15 * location + 1e-9);
