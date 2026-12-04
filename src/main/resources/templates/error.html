@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<!--
+  Issue #193: the page Spring Boot shows for an error, instead of its "Whitelabel Error Page". It is rendered outside the
+  site's controllers, so it uses nothing from their model (the nav and footer need it), only the status Boot sets.
+-->
+<head th:replace="~{fragments :: head(${status == 404 ? 'Page not found' : 'Something went wrong'}, false)}"></head>
+<body th:with="missing=${status == 404}, ours=${status == null or status >= 500}">
+<main id="content" tabindex="-1" class="page wrap">
+  <div class="page-head">
+    <a th:replace="~{fragments :: back}"></a>
+    <p class="kicker" th:text="${missing ? 'Not found' : (status == null ? 'Error' : 'Error ' + status)}">Error</p>
+    <h1 th:text="${missing ? 'There is no page here' : (ours ? 'Something went wrong on our side' : 'That request did not work')}">
+      Something went wrong</h1>
+    <p th:if="${missing}">The address may be mistyped, or the page has moved. The newest jobs are on the
+      <a href="/live">live feed</a>.</p>
+    <p th:if="${ours}">Please try again in a minute. If it keeps happening, the <a href="/status">status page</a> shows
+      whether EarlyBird is up.</p>
+    <p th:unless="${missing or ours}">Check the address, or start again from the <a href="/live">live feed</a>.</p>
+  </div>
+</main>
+</body>
+</html>

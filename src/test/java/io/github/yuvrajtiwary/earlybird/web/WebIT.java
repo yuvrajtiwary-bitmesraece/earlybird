@@ -355,6 +355,17 @@ class WebIT {
                 "<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">");
     }
 
+    /** Issue #193: a missing page gets the site's own page, not Spring's "Whitelabel Error Page". */
+    @Test
+    void aMissingPageGetsTheSitesOwnErrorPage() throws Exception {
+        HttpResponse<String> missing = get("/no-such-page", "Accept", "text/html");
+        assertThat(missing.statusCode()).isEqualTo(404);
+        assertThat(missing.body()).contains("There is no page here", "href=\"/live\"", "Page not found · EarlyBird")
+                .doesNotContain("Whitelabel");
+        // A NUL in the search reached Postgres, which refused it: a server error.
+        assertThat(get("/live?q=%00java", "Accept", "text/html").statusCode()).isEqualTo(200);
+    }
+
     @Test
     void robotsExcludesOnlyNonPageEndpoints() throws Exception {
         HttpResponse<String> response = get("/robots.txt");
