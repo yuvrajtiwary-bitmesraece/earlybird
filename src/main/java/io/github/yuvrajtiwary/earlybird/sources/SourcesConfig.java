@@ -34,7 +34,8 @@ class SourcesConfig {
     JobSources jobSources(SourceHttp http, ObjectMapper mapper, EarlyBirdProperties properties, java.time.Clock clock) {
         var urls = properties.sources();
         return JobSources.create(http, mapper, urls.greenhouseBaseUrl(), urls.leverBaseUrl(), urls.ashbyBaseUrl(),
-                urls.kekaBaseUrl(), urls.workdayBaseUrl(), urls.eightfoldBaseUrl(), urls.oracleBaseUrl(), clock);
+                urls.kekaBaseUrl(), urls.workdayBaseUrl(), urls.eightfoldBaseUrl(), urls.oracleBaseUrl(),
+                urls.zohoBaseUrl(), clock);
     }
 
     /** Nightly catch-up of older open India jobs (issue #14), run by maintenance. */

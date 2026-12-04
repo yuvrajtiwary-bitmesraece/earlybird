@@ -1,5 +1,5 @@
-# EarlyBird seed boards: companies that hire in India or remotely, on Greenhouse, Lever, Ashby, Keka, Workday or
-# Eightfold.
+# EarlyBird seed boards: companies that hire in India or remotely, on Greenhouse, Lever, Ashby, Keka, Workday,
+# Eightfold, Oracle Recruiting Cloud or Zoho Recruit.
 # Loaded at startup (insert-if-absent). Check with: java -jar app.jar --validate-boards
 source,token,domain,company
 ashby,1password,1password.com,1Password
@@ -896,3 +896,32 @@ workday,zeissgroup.wd3.External,zeiss.com,ZEISS
 workday,zillow.wd5.Zillow_Group_External,zillow.com,Zillow
 workday,zoetis.wd5.broadbean_external,zoetis.com,Zoetis
 greenhouse,cloudflare,cloudflare.com,Cloudflare
+# Issue #195: Indian IT and product companies on Zoho Recruit careers sites, each with at least 3 open software,
+# data or product jobs in India on 2026-12-04, about 430 in all (Yubi 65, Wissen 40, Algoleap 39, Rubiscape 33).
+# Recruiting and staffing firms are left out: their jobs name only "our client", not the employer.
+zoho,addwebsolution.zohorecruit.in,addwebsolution.com,AddWeb Solution
+zoho,algoleap.zohorecruit.com,algoleap.com,Algoleap
+zoho,auxoai.zohorecruit.com,auxoai.com,AuxoAI
+zoho,chistats.zohorecruit.in,chistats.ai,ChiStats
+zoho,datazymes.zohorecruit.in,datazymes.ai,DataZymes
+zoho,elfonze.zohorecruit.in,elfonze.com,Elfonze Technologies
+zoho,esparkinfo.zohorecruit.in,esparkinfo.com,eSparkBiz
+zoho,genzeon.zohorecruit.com,genzeon.com,Genzeon
+zoho,go-yubi.zohorecruit.in,go-yubi.com,Yubi
+zoho,ilink-digital.zohorecruit.com,ilink-digital.com,iLink Digital
+zoho,indiumsoft.zohorecruit.com,indium.tech,Indium
+zoho,kanerika.zohorecruit.com,kanerika.com,Kanerika
+zoho,moneyforward.zohorecruit.in,moneyforward.in,Money Forward India
+zoho,ncircletech.zohorecruit.com,ncircletech.com,nCircle Tech
+zoho,npci.zohorecruit.in,npci.org.in,NPCI
+zoho,optimumbrew.zohorecruit.in,optimumbrew.com,OptimumBrew
+zoho,quadeye.zohorecruit.in,quadeye.com,Quadeye
+zoho,rubiscape.zohorecruit.in,rubiscape.com,Rubiscape
+zoho,skyroot.zohorecruit.in,skyroot.in,Skyroot Aerospace
+zoho,squareshift.zohorecruit.com,squareshift.co,SquareShift
+zoho,srmtech.zohorecruit.com,srmtech.com,SRM Technologies
+zoho,technoidentity.zohorecruit.com,technoidentity.com,Technoidentity
+zoho,veltris.zohorecruit.com,veltris.com,Veltris
+zoho,weblineindia.zohorecruit.in,weblineindia.com,WeblineIndia
+zoho,wissen.zohorecruit.in,wissen.com,Wissen Technology
+zoho,zappyworks.zohorecruit.in,zappyworks.com,Zappyworks

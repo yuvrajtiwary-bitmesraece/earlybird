@@ -171,6 +171,8 @@ public record EarlyBirdProperties(
             @DefaultValue("https://{host}") String eightfoldBaseUrl,
             /** A template: {host} is each Oracle Recruiting Cloud host, e.g. eeho.fa.us2.oraclecloud.com (#150). */
             @DefaultValue("https://{host}") String oracleBaseUrl,
+            /** A template: {host} is each Zoho Recruit careers site's host, e.g. acme.zohorecruit.in (#195). */
+            @DefaultValue("https://{host}") String zohoBaseUrl,
             @DefaultValue("classpath:boards/seed-boards.csv") String seedFile,
             /** Boards found by board discovery (issue #28), loaded like the seed list. Empty skips it. */
             @DefaultValue("classpath:boards/discovered-boards.csv") String discoveredFile) {}
@@ -357,6 +359,10 @@ public record EarlyBirdProperties(
             if (oracle == null || !oracle.contains("{host}") || !oracle.matches("https?://.+")) {
                 p.add("earlybird.sources.oracle-base-url must be an http(s) URL template containing {host}, got "
                         + oracle);
+            }
+            String zoho = sources.zohoBaseUrl();
+            if (zoho == null || !zoho.contains("{host}") || !zoho.matches("https?://.+")) {
+                p.add("earlybird.sources.zoho-base-url must be an http(s) URL template containing {host}, got " + zoho);
             }
         }
         return p;

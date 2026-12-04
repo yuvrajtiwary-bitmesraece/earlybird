@@ -36,10 +36,11 @@ public class LogoCards {
     /**
      * Found images that would mislead: Wikidata's logo for Nium is its Instarem brand, and PubMatic's site icon is a
      * plain blue square (issue #100). DXC's outlined wordmark and HPE's tiny name don't read on a card (issue #110).
-     * These get a name card.
+     * iLink Digital's wide image is its symbol without the name, Skyroot's mark is faint, and SquareShift's site icon
+     * is a stock rocket (issue #195). These get a name card.
      */
     static final java.util.Set<String> NAME_ONLY = java.util.Set.of("nium.com", "pubmatic.com", "dxc.com", "hpe.com",
-            "alfalaval.com", "telusdigital.com");
+            "alfalaval.com", "telusdigital.com", "ilink-digital.com", "skyroot.in", "squareshift.co");
 
     public static void main(String[] args) throws IOException {
         Path out = Path.of(args[2]);

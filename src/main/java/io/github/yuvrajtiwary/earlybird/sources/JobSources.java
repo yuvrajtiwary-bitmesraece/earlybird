@@ -27,9 +27,10 @@ public final class JobSources {
      * @param workday a URL template with a {@code {host}} placeholder, see {@link WorkdaySource#DEFAULT_BASE_URL}
      * @param eightfold a URL template with a {@code {host}} placeholder, see {@link EightfoldSource#DEFAULT_BASE_URL}
      * @param oracle  a URL template with a {@code {host}} placeholder, see {@link OracleSource#DEFAULT_BASE_URL}
+     * @param zoho    a URL template with a {@code {host}} placeholder, see {@link ZohoRecruitSource#DEFAULT_BASE_URL}
      */
     public static JobSources create(SourceHttp http, ObjectMapper mapper, URI greenhouse, URI lever, URI ashby,
-            String keka, String workday, String eightfold, String oracle, Clock clock) {
+            String keka, String workday, String eightfold, String oracle, String zoho, Clock clock) {
         return new JobSources(List.of(
                 new GreenhouseSource(http, mapper, greenhouse),
                 new LeverSource(http, mapper, lever),
@@ -37,14 +38,16 @@ public final class JobSources {
                 new KekaSource(http, mapper, keka),
                 new WorkdaySource(http, mapper, workday, clock),
                 new EightfoldSource(http.withCookies(), mapper, eightfold, clock),
-                new OracleSource(http, mapper, oracle, clock)));
+                new OracleSource(http, mapper, oracle, clock),
+                new ZohoRecruitSource(http, mapper, zoho)));
     }
 
     /** Every platform at its real address, for the command-line tools. */
     public static JobSources live(SourceHttp http, ObjectMapper mapper) {
         return create(http, mapper, URI.create(GreenhouseSource.DEFAULT_BASE_URL), URI.create(LeverSource.DEFAULT_BASE_URL),
                 URI.create(AshbySource.DEFAULT_BASE_URL), KekaSource.DEFAULT_BASE_URL, WorkdaySource.DEFAULT_BASE_URL,
-                EightfoldSource.DEFAULT_BASE_URL, OracleSource.DEFAULT_BASE_URL, Clock.systemUTC());
+                EightfoldSource.DEFAULT_BASE_URL, OracleSource.DEFAULT_BASE_URL, ZohoRecruitSource.DEFAULT_BASE_URL,
+                Clock.systemUTC());
     }
 
     public JobSource get(Source source) {
