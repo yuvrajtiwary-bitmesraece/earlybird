@@ -3,3 +3,7 @@
 source,token
 greenhouse,coupanginternal  # Coupang's internal-transfer board: outsiders can't apply
 keka,thf  # The Hans Foundation, an NGO: 1 tech job among 125 (issue #179)
+keka,talentformula  # Talent Formula, accounting staffing for UK and Australian firms: no tech jobs (issue #181)
+keka,hubinterior  # HUB Interior, interior design: no software jobs (issue #181)
+keka,smilefoundation  # Smile Foundation, an NGO: no software, product or analyst jobs (issue #181)
+keka,antara  # The Antara Foundation, an NGO: 1 product job among 11 (issue #181)

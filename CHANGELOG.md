@@ -17,6 +17,8 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
 ### Added
 - 11 more companies found by December's board discovery, among them AlphaSense, AlphaGrep Securities, Celigo,
   MoonPay, Mistral, Backblaze and TranZact ([#179](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/179)).
+- 19 more companies from the scheduled December discovery run, among them Inc42, Ketto, disprz, amber, Procol,
+  Snitch and The Whole Truth Foods ([#181](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/181)).
 - Product and program managers, data and business analysts, and engineering managers are job families you can
   pick, so their jobs reach you: Associate Product Manager, Product Analyst, Business Analyst, Program Manager,
   Engineering Manager and the like. About 580 open jobs of these kinds were already in the feed, unseen
