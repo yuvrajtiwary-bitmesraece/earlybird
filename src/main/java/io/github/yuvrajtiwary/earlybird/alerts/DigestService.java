@@ -11,6 +11,7 @@ import io.github.yuvrajtiwary.earlybird.telegram.api.TelegramException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +53,7 @@ public class DigestService {
     /** @return the number of users who got a digest */
     public int sendAll() {
         Instant since = clock.instant().minus(Duration.ofHours(24));
+        LocalDate today = LocalDate.ofInstant(clock.instant(), DailyCaps.INDIA);
         Map<Long, List<DigestItem>> byUser = alerts.digestQueue(since).stream()
                 .collect(Collectors.groupingBy(DigestItem::userId, LinkedHashMap::new, Collectors.toList()));
         // Worked out before any digest is sent, so nobody gets both a digest and the quiet-day note.
@@ -62,7 +64,7 @@ public class DigestService {
         for (List<DigestItem> items : byUser.values()) {
             List<DigestItem> top = items.subList(0, Math.min(MAX_ITEMS, items.size()));
             List<UUID> rest = items.subList(top.size(), items.size()).stream().map(DigestItem::alertId).toList();
-            if (send(top.getFirst().userId(), top.getFirst().chatId(), formatter.digest(top), "Digest")) {
+            if (sendOnce(top.getFirst().userId(), top.getFirst().chatId(), formatter.digest(top), "Digest", today)) {
                 alerts.markSentMany(top.stream().map(DigestItem::alertId).toList(), clock.instant());
                 alerts.markSkippedMany(rest);
                 sent++;
@@ -76,7 +78,8 @@ public class DigestService {
             if (Thread.currentThread().isInterrupted()) {
                 break;
             }
-            if (send(r.userId(), r.chatId(), formatter.quietDay(r.alertsToday(), r.newPostings()), "Quiet-day note")) {
+            if (sendOnce(r.userId(), r.chatId(), formatter.quietDay(r.alertsToday(), r.newPostings()), "Quiet-day note",
+                    today)) {
                 notes++;
             }
         }
@@ -84,6 +87,21 @@ public class DigestService {
         log.info("Digest: sent to {} users, quiet-day note to {}, {} stale digest alerts dropped", sent, notes,
                 dropped);
         return sent;
+    }
+
+    /**
+     * Issue #188: at most one evening message per user and IST day, so a second delivery of the digest call sends
+     * nothing twice. A message that couldn't be sent gives its claim back for a retry.
+     */
+    private boolean sendOnce(long userId, long chatId, String html, String what, LocalDate today) {
+        if (!users.claimEvening(userId, today)) {
+            return false; // already had today's digest or note
+        }
+        if (send(userId, chatId, html, what)) {
+            return true;
+        }
+        users.releaseEvening(userId, today);
+        return false;
     }
 
     /** One evening message under the digest card; false if it couldn't be sent. */

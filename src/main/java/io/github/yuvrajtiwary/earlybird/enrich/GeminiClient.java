@@ -159,6 +159,11 @@ public class GeminiClient {
                     }
                 }
                 record(request.purpose(), e.kind().name().toLowerCase());
+                if (e.kind() == Kind.REJECTED) {
+                    // Issue #188: a bad key or a retired model rejects every call alike, and each one is paid for.
+                    // Pause as after repeated failures, so a misconfiguration can't spend the day's budget.
+                    pauseAfterFailure();
+                }
                 throw e;
             }
         }

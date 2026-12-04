@@ -3,6 +3,7 @@ package io.github.yuvrajtiwary.earlybird.persistence;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.Optional;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -54,6 +55,29 @@ public class UserRepository {
     public void activate(long id, Instant now) {
         jdbc.sql("update users set status = 'active', consent_at = coalesce(consent_at, :now) where id = :id")
                 .param("now", Sql.ts(now))
+                .param("id", id)
+                .update();
+    }
+
+    /**
+     * Issue #188: claims today's one evening message (digest or quiet-day note) for a user; false if they already
+     * had it. QStash delivers the digest call at least once, and a second run used to send everyone the quiet-day
+     * note, including people who had just got their digest.
+     */
+    public boolean claimEvening(long id, LocalDate day) {
+        return jdbc.sql("""
+                        update users set last_evening_on = :day
+                        where id = :id and (last_evening_on is null or last_evening_on < :day)
+                        """)
+                .param("day", day)
+                .param("id", id)
+                .update() == 1;
+    }
+
+    /** Gives back a claim whose message couldn't be sent, so a retry of the run can send it. */
+    public void releaseEvening(long id, LocalDate day) {
+        jdbc.sql("update users set last_evening_on = null where id = :id and last_evening_on = :day")
+                .param("day", day)
                 .param("id", id)
                 .update();
     }

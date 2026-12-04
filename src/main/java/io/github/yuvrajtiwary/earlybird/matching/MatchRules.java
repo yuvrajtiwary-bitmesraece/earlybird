@@ -66,7 +66,9 @@ public final class MatchRules {
         for (String skill : jobSkills) {
             (mine.contains(skill.toLowerCase(Locale.ROOT)) ? matched : missing).add(skill);
         }
-        double skillRatio = jobSkills.isEmpty() ? 0.5 : (double) matched.size() / jobSkills.size();
+        // 0.5 when either side lists no skills: nothing to compare. Issue #188: a profile without skills (the resume
+        // step skipped) scored 0 on every job that lists some, at most 35 in all, below the digest floor.
+        double skillRatio = jobSkills.isEmpty() || mine.isEmpty() ? 0.5 : (double) matched.size() / jobSkills.size();
         // round(100 × (0.65 × skills + 0.20 × experience + 0.15 × location)), with whole-number weights and a tiny
         // epsilon: 0.20 × 0.7 is 0.13999999999999999 in binary, which would round a true 58.5 down to 58.
         int score = (int) Math.round(65 * skillRatio + 20 * experience + 15 * location + 1e-9);
@@ -143,16 +145,32 @@ public final class MatchRules {
     }
 
     /**
-     * Fails for senior / staff+ roles. A stated minimum decides on its own: the job passes if it asks for at most
-     * 1 year more than the user has, even if it is also tagged fresher-friendly (issue #50: such a tag must not let
-     * a "2-3 years" posting reach a fresher). With no years stated, it passes if fresher-friendly or not above
-     * junior.
+     * Issue #188: the years a level asks for, by the experience choices ("1–2", "3–5", "5–8 years"). Senior and
+     * staff+ jobs, people managers among them, used to fail for everyone, so the Engineering manager family (#175)
+     * could never match, and experienced SDEs, analysts and product managers had no level of their own.
+     */
+    static final double MID_FROM = 1.5;
+    static final double SENIOR_FROM = 3.5;
+    static final double STAFF_FROM = 6.0;
+    /** From these years on, internships and new-grad jobs, and then junior ones, are too junior. */
+    static final double PAST_ENTRY_LEVEL = 3.5;
+    static final double PAST_JUNIOR = 6.0;
+    /** A job whose stated maximum is this far below the person's years is for someone earlier in their career. */
+    static final double OVER_MAX_BY = 2.0;
+
+    /**
+     * A job's level must suit the person's years: senior from {@link #SENIOR_FROM}, staff+ from {@link #STAFF_FROM},
+     * mid from {@link #MID_FROM}; internships and new-grad jobs stop at {@link #PAST_ENTRY_LEVEL}, junior ones at
+     * {@link #PAST_JUNIOR}. A stated minimum then decides on its own: the job passes if it asks for at most 1 year
+     * more than the person has, even if it is also tagged fresher-friendly (issue #50: such a tag must not let a
+     * "2-3 years" posting reach a fresher). With no years stated, an entry-level job passes, and a higher level the
+     * person has reached does too.
      *
      * @return 1.0 (within the user's years, or fresher-friendly with none stated), 0.7 (one year more, or nothing
      *         stated), or null
      */
     static Double experienceFit(PostingTags job, double userYears) {
-        if (job.seniority() == Seniority.SENIOR || job.seniority() == Seniority.STAFF_PLUS) {
+        if (!levelSuits(job, userYears)) {
             return null;
         }
         Double min = job.minYears();
@@ -162,13 +180,21 @@ public final class MatchRules {
             }
             return min <= userYears ? 1.0 : 0.7;
         }
-        boolean entryLevel = switch (job.seniority()) {
-            case INTERN, NEW_GRAD, JUNIOR, UNKNOWN -> true;
-            default -> false;
-        };
-        if (!job.fresherFriendly() && !entryLevel) {
-            return null;
+        return job.fresherFriendly() && userYears < PAST_ENTRY_LEVEL ? 1.0 : 0.7;
+    }
+
+    private static boolean levelSuits(PostingTags job, double userYears) {
+        if (job.maxYears() != null && job.maxYears() + OVER_MAX_BY < userYears) {
+            return false;
         }
-        return job.fresherFriendly() ? 1.0 : 0.7;
+        return switch (job.seniority()) {
+            case INTERN, NEW_GRAD -> userYears < PAST_ENTRY_LEVEL;
+            case JUNIOR -> userYears < PAST_JUNIOR;
+            case UNKNOWN -> true;
+            // Stated years decide, and a fresher-friendly tag lets it reach freshers, as before.
+            case MID -> job.minYears() != null || job.fresherFriendly() || userYears >= MID_FROM;
+            case SENIOR -> userYears >= SENIOR_FROM;
+            case STAFF_PLUS -> userYears >= STAFF_FROM;
+        };
     }
 }
