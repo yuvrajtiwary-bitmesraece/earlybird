@@ -79,7 +79,7 @@ public class PublicStatsRepository {
      */
     public Percentiles publishedToAlert(Instant since, Instant until) {
         return percentiles("extract(epoch from a.sent_at - p.source_published_at)",
-                " and p.source_published_at is not null and p.source <> 'workday'"
+                " and p.source_published_at is not null and p.source not in ('workday', 'zoho')"
                         + " and a.sent_at >= p.source_published_at"
                         + " and a.sent_at - p.source_published_at <= interval '7 days'", since, until);
     }

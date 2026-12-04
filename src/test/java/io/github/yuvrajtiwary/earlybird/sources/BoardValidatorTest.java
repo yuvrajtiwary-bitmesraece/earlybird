@@ -33,7 +33,7 @@ class BoardValidatorTest {
         wm.stubFor(get(urlPathEqualTo("/v1/boards/broken/jobs")).willReturn(serverError()));
         URI base = URI.create(wm.baseUrl());
         var validator = new BoardValidator(JobSources.create(TestHttp.fast(), TestHttp.MAPPER, base, base, base, base + "/keka/{tenant}",
-                base + "/workday/{host}", base + "/eightfold/{host}", base + "/oracle/{host}",
+                base + "/workday/{host}", base + "/eightfold/{host}", base + "/oracle/{host}", base + "/zoho/{host}",
                 java.time.Clock.systemUTC()));
 
         List<Report> reports = validator.validate(List.of(
