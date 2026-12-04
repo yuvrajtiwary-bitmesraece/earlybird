@@ -129,6 +129,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- More software jobs reach you: titles like SDE1, SDE-2, SDET1, MTS1, Software Development Engineer, Software
+  Engineering, MLOps and Kubernetes roles were filed as "other" when Gemini didn't tag them. Open ones were re-tagged.
+  The keyword tagger also stopped reading a company's age, a degree or a bond as required experience, a "contract
+  tests" mention as a contract job, and a trainee role as an internship. Remote jobs in Europe, the Americas or
+  countries without India no longer reach "Remote (India)", and Lever's jobs in India are recognised as India
+  ([#186](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/186)).
 - Monthly board discovery no longer fails after finding companies: it cuts their list tiles as well as their logo
   cards ([#179](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/179)).
 - When Workday's pause after a 429 ends, the boards it held back come back over five ticks instead of all in the
