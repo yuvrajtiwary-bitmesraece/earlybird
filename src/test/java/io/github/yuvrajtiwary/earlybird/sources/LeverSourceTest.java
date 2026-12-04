@@ -52,10 +52,10 @@ class LeverSourceTest {
     @Test
     void locationCombinesPlacesCountryAndWorkMode() {
         List<SourceJob> cred = fetch("cred", "lever/cred-postings.json");
-        assertThat(cred.getFirst().locationRaw()).isEqualTo("tamil nadu, IN · On-site");
+        assertThat(cred.getFirst().locationRaw()).isEqualTo("tamil nadu, India · On-site");
 
         List<SourceJob> zeta = fetch("zeta", "lever/zeta-postings.json");
-        assertThat(zeta.get(0).locationRaw()).isEqualTo("Mumbai / Bangalore, IN · On-site");
+        assertThat(zeta.get(0).locationRaw()).isEqualTo("Mumbai / Bangalore, India · On-site");
         assertThat(zeta.get(2).locationRaw()).isEqualTo("East Coast, US · Remote");
     }
 
