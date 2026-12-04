@@ -19,6 +19,13 @@ class LiveFilterTest {
     }
 
     @Test
+    void controlCharactersInTheSearchBecomeSpaces() {
+        // Issue #193: Postgres text can't hold U+0000, so /live?q=%00 was a server error.
+        assertThat(LiveFilter.of(null, null, null, "java\u0000spring\t\u0007").q()).isEqualTo("java spring");
+        assertThat(LiveFilter.of(null, null, null, "\u0000")).isEqualTo(LiveFilter.NONE);
+    }
+
+    @Test
     void aLongSearchIsCutToSixtyCharacters() {
         assertThat(LiveFilter.of(null, null, null, "a".repeat(200)).q()).hasSize(LiveFilter.MAX_QUERY);
     }
