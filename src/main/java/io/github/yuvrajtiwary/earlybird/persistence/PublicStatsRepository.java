@@ -72,11 +72,14 @@ public class PublicStatsRepository {
 
     /**
      * published_to_alert = sent_at − source_published_at, for platforms whose publish time is trustworthy
-     * (Greenhouse, Ashby: Lever's is null); negative values and over 7 days are ignored (spec 3.13).
+     * (Lever's is null); negative values and over 7 days are ignored (spec 3.13). Issue #190: not Workday, whose
+     * "Posted Today" or "Posted 3 Days Ago" is the check time less whole days, so it read as about a minute or a
+     * day or more, whatever the real wait.
      */
     public Percentiles publishedToAlert(Instant since, Instant until) {
         return percentiles("extract(epoch from a.sent_at - p.source_published_at)",
-                " and p.source_published_at is not null and a.sent_at >= p.source_published_at"
+                " and p.source_published_at is not null and p.source <> 'workday'"
+                        + " and a.sent_at >= p.source_published_at"
                         + " and a.sent_at - p.source_published_at <= interval '7 days'", since, until);
     }
 
