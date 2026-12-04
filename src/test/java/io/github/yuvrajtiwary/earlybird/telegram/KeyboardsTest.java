@@ -67,6 +67,6 @@ class KeyboardsTest {
         assertThat(buttons(Keyboards.roles(List.of()))).hasSize(13 + 1);             // 13 roles (issue #174) + Done
         assertThat(buttons(Keyboards.locations(List.of()))).hasSize(10 + 1);         // 8 cities, 2 remote + Done
         assertThat(buttons(Keyboards.experience())).extracting(InlineKeyboardButton::callbackData)
-                .containsExactly("x:0", "x:0.5", "x:1.5", "x:2.5");
+                .containsExactly("x:0", "x:0.5", "x:1.5", "x:2.5", "x:4", "x:6.5", "x:10"); // issue #188: 3 more
     }
 }

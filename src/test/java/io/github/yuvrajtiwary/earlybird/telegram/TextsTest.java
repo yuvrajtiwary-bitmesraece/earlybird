@@ -66,7 +66,9 @@ class TextsTest {
     void experienceLabelsPickTheNearestOption() {
         assertThat(Labels.experience(0)).isEqualTo("Student / fresher");
         assertThat(Labels.experience(1.3)).isEqualTo("1–2 years");
-        assertThat(Labels.experience(9)).isEqualTo("2–3 years");
+        assertThat(Labels.experience(2.9)).isEqualTo("2–3 years");
+        assertThat(Labels.experience(9)).isEqualTo("8+ years"); // issue #188: experienced people too
+        assertThat(Labels.experience(20)).isEqualTo("8+ years");
     }
 
     private static final Instant NOW = Instant.parse("2026-11-29T12:00:00Z");

@@ -134,18 +134,58 @@ class MatchRulesTest {
         "UNKNOWN,   1,    false, 1.5, 1.0",
         "UNKNOWN,   2,    false, 0,   null",    // two years above: fail
         "UNKNOWN,   2,    false, 0.5, null",    // 2 >= 0.5 + 2? no; 2 <= 1.5? no; stated min not entry -> fail
-        "SENIOR,    0,    true,  0,   null",    // senior always fails
+        "SENIOR,    0,    true,  0,   null",    // senior: not for a fresher
         "STAFF_PLUS, null, false, 2.5, null",
         "MID,       3,    false, 2.5, 0.7",
         // Issue #50: a stated minimum decides, even when the posting is also tagged fresher-friendly.
         "JUNIOR,    2,    true,  0.5, null",    // "2-3 years" for someone under a year: fail
         "JUNIOR,    1,    true,  0.5, 0.7",     // one year asked, half a year had: partial fit, not a full one
         "MID,       null, true,  0,   1.0",     // fresher-friendly with no years stated still fits fully
+        // Issue #188: each level for the years it asks; entry-level jobs not for experienced people.
+        "MID,       null, false, 1.5, 0.7",
+        "SENIOR,    null, false, 2.5, null",
+        "SENIOR,    null, false, 4,   0.7",     // "3-5 years"
+        "SENIOR,    5,    false, 4,   0.7",
+        "SENIOR,    7,    false, 4,   null",
+        "STAFF_PLUS, null, false, 4,  null",    // staff+ and people managers from "5-8 years"
+        "STAFF_PLUS, null, false, 6.5, 0.7",
+        "STAFF_PLUS, 8,   false, 10,  1.0",
+        "NEW_GRAD,  null, false, 4,   null",
+        "INTERN,    null, true,  6.5, null",
+        "JUNIOR,    null, false, 4,   0.7",
+        "JUNIOR,    null, false, 6.5, null",
+        "UNKNOWN,   null, true,  6.5, 0.7",     // fresher-friendly is no full fit for someone with years
     })
     void experienceRules(Seniority seniority, Double min, boolean fresher, double userYears, Double fit) {
         PostingTags j = job(seniority, min, fresher, EmploymentType.FULL_TIME, WorkMode.ONSITE, RemoteScope.UNKNOWN,
                 List.of("Bengaluru"), List.of(), List.of());
         assertThat(MatchRules.experienceFit(j, userYears)).isEqualTo(fit);
+    }
+
+    /** Issue #188: a job capped well below someone's years is for someone earlier in their career. */
+    @Test
+    void aJobsStatedMaximumWellBelowTheUsersYearsDoesNotFit() {
+        PostingTags upToTwo = new PostingTags(UUID.randomUUID(), RoleCategory.BACKEND, Seniority.UNKNOWN, 0.0, 2.0, true,
+                EmploymentType.FULL_TIME, WorkMode.ONSITE, RemoteScope.UNKNOWN, List.of("Bengaluru"), List.of(),
+                List.of(), null, Tagger.GEMINI, "m", Instant.EPOCH);
+        assertThat(MatchRules.experienceFit(upToTwo, 2.5)).isEqualTo(1.0);
+        assertThat(MatchRules.experienceFit(upToTwo, 4)).isEqualTo(1.0);
+        assertThat(MatchRules.experienceFit(upToTwo, 6.5)).isNull();
+    }
+
+    /** Issue #188: the Engineering manager family (#175) could never match: every such job is staff+. */
+    @Test
+    void anEngineeringManagerJobReachesSomeoneWithTheYearsForIt() {
+        PostingTags manager = new PostingTags(UUID.randomUUID(), RoleCategory.ENGINEERING_MANAGEMENT,
+                Seniority.STAFF_PLUS, null, null, false, EmploymentType.FULL_TIME, WorkMode.ONSITE, RemoteScope.UNKNOWN,
+                List.of("Bengaluru"), List.of("IN"), List.of("Java"), null, Tagger.FALLBACK, null, Instant.EPOCH);
+        Profile lead = new Profile(1, List.of(RoleCategory.ENGINEERING_MANAGEMENT), List.of("Bengaluru"), false, false,
+                6.5, false, List.of("Java"), List.of(), null, 55, 10, null, null, Instant.EPOCH);
+        Profile junior = new Profile(1, List.of(RoleCategory.ENGINEERING_MANAGEMENT), List.of("Bengaluru"), false, false,
+                2.5, false, List.of("Java"), List.of(), null, 55, 10, null, null, Instant.EPOCH);
+
+        assertThat(MatchRules.evaluate(manager, lead)).isPresent();
+        assertThat(MatchRules.evaluate(manager, junior)).isEmpty();
     }
 
     // ------------------------------------------------------------------------------------------ employment, role, routing

@@ -24,7 +24,11 @@ final class Labels {
             new Experience("0", 0.0, "Student / fresher"),
             new Experience("0.5", 0.5, "Under 1 year"),
             new Experience("1.5", 1.5, "1–2 years"),
-            new Experience("2.5", 2.5, "2–3 years"));
+            new Experience("2.5", 2.5, "2–3 years"),
+            // Issue #188: experienced SDEs, analysts and managers too, so senior and staff+ jobs can match.
+            new Experience("4", 4.0, "3–5 years"),
+            new Experience("6.5", 6.5, "5–8 years"),
+            new Experience("10", 10.0, "8+ years"));
 
     static String role(RoleCategory role) {
         return switch (role) {
