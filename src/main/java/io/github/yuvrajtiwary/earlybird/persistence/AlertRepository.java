@@ -192,7 +192,8 @@ public class AlertRepository {
                         select u.id, u.chat_id,
                                (select count(*) from alerts a where a.user_id = u.id and a.mode = 'instant'
                                   and a.status = 'sent' and a.sent_at >= :since) as alerts_today,
-                               (select count(*) from postings p where not p.baseline and p.first_seen_at >= :since)
+                               (select count(*) from postings p where not p.baseline and not p.is_repost
+                                  and p.first_seen_at >= :since)
                                   as new_postings
                         from users u
                         join profiles pr on pr.user_id = u.id

@@ -170,7 +170,7 @@ Rules:
 - **telegram_updates:** update_id (PK), received_at. Keep 2 days.
 - **ticks:** id, started_at, finished_at, boards_checked, boards_failed, new_postings, closed_postings, status. Keep 30 days.
 
-Retention, run in maintenance: null out descriptions once tagged; delete postings closed more than 60 days ago; delete alerts older than 180 days; trim processed_events, telegram_updates and ticks. Write an estimated storage budget in the README (target: under 150 MB after 6 months). *Changed on 2026-12-02 (issue #145): maintenance reads `pg_database_size`; above 400 MB the admin hears once a day, and above 450 MB closed postings are kept 14 days instead of 60, so the database stays under the free plan's 500 MB. A regular check finding more than 100 new jobs, over half its list (a site that changed its ids), is stored like a baseline: only jobs posted in the last 48 hours are described and announced.*
+Retention, run in maintenance: null out descriptions once tagged; delete postings closed more than 60 days ago; delete alerts older than 180 days; trim processed_events, telegram_updates and ticks. Write an estimated storage budget in the README (target: under 150 MB after 6 months). *Changed on 2026-12-02 (issue #145): maintenance reads `pg_database_size`; above 400 MB the admin hears once a day, and above 450 MB closed postings are kept 14 days instead of 60, so the database stays under the free plan's 500 MB. *Changed on 2026-12-04 (issue #193): 30 days, the repost window: a job closed and posted again within it must still be found as a repost.* A regular check finding more than 100 new jobs, over half its list (a site that changed its ids), is stored like a baseline: only jobs posted in the last 48 hours are described and announced.*
 
 ### 3.5 Redis keys (prefix `${EARLYBIRD_ENV}:`)
 
@@ -345,7 +345,7 @@ Rules:
 - **Choices:**
   - Roles: Backend, Frontend, Full-stack, Mobile, Data engineering, Data science/ML, DevOps/SRE/Cloud, QA/Test, Security, Embedded, Product / program, Data / business analyst, Engineering manager (the last three since issue #174).
   - Locations: Bengaluru, Hyderabad, Pune, Chennai, Delhi NCR, Mumbai, Kolkata, Ahmedabad, Remote (India), Remote (worldwide).
-  - Experience: Student/fresher (0), under 1 year (0.5), 1–2 years (1.5), 2–3 years (2.5).
+  - Experience: Student/fresher (0), under 1 year (0.5), 1–2 years (1.5), 2–3 years (2.5), and since issue #188 3–5 years (4), 5–8 years (6.5), 8+ years (10).
 - **Admin commands** (only from `ADMIN_TELEGRAM_CHAT_ID`):
   - `/admin`: last tick, boards OK vs failing, postings today, alerts today, DLQ count, Gemini calls left, Kafka and Redis status, and resident memory and process uptime when available.
   - `/admin_tick`: trigger a check, at most once a minute. Useful in live demos.
@@ -361,6 +361,7 @@ Rules:
 | `/privacy` | What's stored, the Gemini processing, retention, and how `/delete` works |
 | `/status` | Database, Redis and Kafka status; last successful tick; Gemini budget left |
 | `/api/public/stats`, `/api/public/postings` | The same data as JSON, read-only, CORS open |
+| Any error | *Added on 2026-12-04 (issue #193):* a page in the site's look (`templates/error.html`): "There is no page here" with a link to `/live` for a 404, a pointer to `/status` for a server error. It was Spring's "Whitelabel Error Page". It uses only the status, since the site's shared model isn't there for errors. |
 
 - Cache page data for 60 seconds (Caffeine) and enable gzip.
 - Keep pages under 100 KB, with no external fonts or trackers (bandwidth cap). *Added on 2026-12-01 (issue #87): the site
@@ -378,6 +379,7 @@ Rules:
 - `detection_lag` = first_seen_at − source_published_at. Only for sources whose publish field is trustworthy; ignore values that are negative or over 7 days.
 - `delivery_lag` = alert.sent_at − posting.first_seen_at.
 - `published_to_alert` = alert.sent_at − source_published_at, trustworthy sources only. *Changed on 2026-12-04 (issue #190): not Workday, whose "Posted Today" or "Posted 3 Days Ago" is stored as the check time less whole days.*
+- *Changed on 2026-12-04 (issue #193):* new-posting counts (`/stats` per day, the home page, the quiet-day note) leave out reposts, as `/live` does.
 - Micrometer metrics:
   - `earlybird_boards_checked_total{source,result}`
   - `earlybird_postings_discovered_total{source}`
@@ -523,6 +525,7 @@ earlybird/
 | A board returns 5xx or times out | Retries, then per-board backoff; disabled after 20 failures; logged (issue #114) |
 | A board's check throws (a bug, or a value the database refuses, like U+0000) | Counted as a failed check, so the board backs off and is disabled after 20, like any failing board; U+0000 is stripped from job fields (issue #190) |
 | Maintenance re-enables a board that answers again | Its next check is a baseline, so the jobs posted while it was off don't go out as new; only those published in the last 48 hours do (issue #190) |
+| A board stops (disabled after 20 failures or a run of 404s) | Its open jobs close, which cancels their queued alerts; its next check after it answers again reopens those still listed (issue #193). They used to stay open for good. |
 | Telegram 429 / 403 | Wait `retry_after` / mark the user blocked |
 | Supabase paused (shouldn't happen) | Readiness fails; admin alerted; the runbook says how to restore it |
 | Overlapping ticks | Lock held → skipped |

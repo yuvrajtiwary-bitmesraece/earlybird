@@ -37,7 +37,8 @@ public record LiveFilter(String role, String where, String level, String q) {
     static LiveFilter of(String role, String where, String level, String q) {
         String place = where == null ? null : where.strip().toLowerCase(Locale.ROOT);
         String lvl = level == null ? null : level.strip().toLowerCase(Locale.ROOT);
-        String text = q == null ? "" : q.strip().replaceAll("\\s+", " ");
+        // Control characters become spaces (issue #193): Postgres text can't hold U+0000, so ?q=%00 was a 500.
+        String text = q == null ? "" : q.replaceAll("\\p{Cntrl}", " ").strip().replaceAll("\\s+", " ");
         if (text.length() > MAX_QUERY) {
             text = text.substring(0, MAX_QUERY).strip();
         }

@@ -6,12 +6,14 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.yuvrajtiwary.earlybird.events.EventBus;
+import io.github.yuvrajtiwary.earlybird.events.Topic;
 import io.github.yuvrajtiwary.earlybird.persistence.Board;
 import io.github.yuvrajtiwary.earlybird.persistence.BoardRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.Posting;
@@ -31,6 +33,8 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
@@ -73,7 +77,8 @@ class BoardCheckerTest {
     private final BoardRepository boards = mock(BoardRepository.class);
     private final PostingRepository postings = mock(PostingRepository.class);
     private final TransactionTemplate transaction = mock(TransactionTemplate.class);
-    private final BoardChecker checker = new BoardChecker(sources, boards, postings, mock(EventBus.class),
+    private final EventBus bus = mock(EventBus.class);
+    private final BoardChecker checker = new BoardChecker(sources, boards, postings, bus,
             transaction, Clock.fixed(NOW, ZoneOffset.UTC), new SimpleMeterRegistry());
     /** A Workday board checked before, so not a baseline, that failed once already with a real 429. */
     private final Board checkedBefore = new Board(7, Source.WORKDAY, "acme.wd1.Careers", "Acme", true, 720, NOW,
@@ -81,6 +86,37 @@ class BoardCheckerTest {
             "full:2026-12-02");
     private final SourceException paused = new SourceException(Kind.DEFERRED, 0, Duration.ofSeconds(90),
             "Workday is pausing after a 429; not sent", null);
+
+    /**
+     * Issue #193: a board that stops closes its open jobs, so they leave /live and /jobs, and the closed events cancel
+     * their queued alerts. They used to stay open for good.
+     */
+    @Test
+    void aBoardThatStopsClosesItsJobs() {
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean()))
+                .thenThrow(new SourceException(Kind.NOT_FOUND, 404, null, "404 Not Found", null));
+        when(boards.recordFailure(anyLong(), any(), any())).thenReturn(true); // this failure stops the board
+        UUID job = UUID.randomUUID();
+        when(postings.closeAllOpen(7, NOW)).thenReturn(List.of(job));
+        when(bus.publish(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+
+        checker.check(checkedBefore);
+
+        verify(postings).closeAllOpen(7, NOW);
+        verify(bus).publish(eq(Topic.JOBS_CLOSED), eq(job.toString()), any());
+    }
+
+    @Test
+    void aFailureThatDoesNotStopTheBoardClosesNothing() {
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean()))
+                .thenThrow(new SourceException(Kind.SERVER_ERROR, 503, null, "503", null));
+
+        checker.check(checkedBefore);
+
+        verify(postings, never()).closeAllOpen(anyLong(), any());
+    }
 
     @Test
     void aBoardWhoseSourceIsPausingWaitsForThePauseWithoutAFailure() {

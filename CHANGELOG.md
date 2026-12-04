@@ -134,6 +134,18 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- Jobs of a board that stopped being checked (removed by the company, or failing for a day) close, so they leave
+  /live and /jobs and their queued alerts are cancelled. They stayed open for good: 129 jobs on 3 boards on
+  2026-12-04. If the board answers again, the jobs it still lists reopen
+  ([#193](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/193)).
+- A search on /live with a control character in it, such as `?q=%00`, no longer fails with a server error
+  ([#193](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/193)).
+- A mistyped address or a server error shows a page in EarlyBird's look with a way back, instead of Spring's
+  "Whitelabel Error Page" ([#193](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/193)).
+- New-posting counts on /stats, the home page and the quiet-day note leave out reposts, as /live does
+  ([#193](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/193)).
+- With the database nearly full, closed jobs are kept 30 days instead of 14, the repost window, so a job closed and
+  posted again within it is still found as a repost ([#193](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/193)).
 - A job open for over a month, closed and posted again under a new id, is a repost again and isn't alerted as new
   ([#190](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/190)).
 - A board switched back on after failing for days no longer sends every job posted while it was off as found

@@ -39,8 +39,9 @@ public class PublicStatsRepository {
         return jdbc.sql("select count(*) from boards where enabled").query(Integer.class).single();
     }
 
+    /** New postings found since {@code since}; a job posted again under a new id isn't new (issue #193). */
     public int newPostingsSince(Instant since) {
-        return jdbc.sql("select count(*) from postings where not baseline and first_seen_at >= :since")
+        return jdbc.sql("select count(*) from postings where not baseline and not is_repost and first_seen_at >= :since")
                 .param("since", Sql.ts(since)).query(Integer.class).single();
     }
 
@@ -95,7 +96,7 @@ public class PublicStatsRepository {
     /** New postings per India day, from {@code since}; days without any are absent. */
     public Map<LocalDate, Integer> postingsPerDay(Instant since) {
         return perDay("select (first_seen_at at time zone 'Asia/Kolkata')::date as d, count(*) as n from postings"
-                + " where not baseline and first_seen_at >= :since group by 1", since);
+                + " where not baseline and not is_repost and first_seen_at >= :since group by 1", since);
     }
 
     /** Alerts sent per India day, from {@code since}. */

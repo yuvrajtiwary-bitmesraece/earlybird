@@ -121,6 +121,20 @@ public class PostingRepository {
     }
 
     /**
+     * Closes every open posting of a board that stopped being checked (issue #193). {@link #markSeen} reopens the
+     * ones still listed if it comes back.
+     *
+     * @return ids of the postings closed
+     */
+    public List<UUID> closeAllOpen(long boardId, Instant now) {
+        return jdbc.sql("update postings set closed_at = :now where board_id = :b and closed_at is null returning id")
+                .param("now", Sql.ts(now))
+                .param("b", boardId)
+                .query(UUID.class)
+                .list();
+    }
+
+    /**
      * Open postings that are no longer listed get one more miss; at {@code closeAfterMisses} they close.
      * One statement does both, so it can't half-apply.
      *
