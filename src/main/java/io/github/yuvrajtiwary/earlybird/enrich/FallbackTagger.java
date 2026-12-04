@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,6 +33,9 @@ public class FallbackTagger {
     private static final String PM_TITLES = "product manager|product owner|program manager|programme manager"
             + "|project manager|product management|program management";
 
+    /** A level written straight after a title code: "SDE1", "SDE-2", "SDET II", "MTS 1" (issue #186). */
+    private static final String LEVEL = "(?:[- ]?(?:[1-4]|i{1,3}|iv))?";
+
     /** First matching rule wins, so specific roles come before generic "software engineer". */
     private static final Map<RoleCategory, Pattern> ROLE_RULES = new LinkedHashMap<>();
 
@@ -41,25 +45,40 @@ public class FallbackTagger {
                 + "|manager,? (?:software )?engineering|head of engineering|director,? (?:of )?engineering"
                 + "|engineering director|vp,? (?:of )?engineering|engineering lead"));
         ROLE_RULES.put(RoleCategory.PRODUCT_MANAGEMENT, words(PM_TITLES));
-        ROLE_RULES.put(RoleCategory.SECURITY, words("security|appsec|penetration|pentest|infosec|soc analyst"));
-        ROLE_RULES.put(RoleCategory.DEVOPS_SRE_CLOUD, words("devops|sre|site reliability|platform engineer|cloud engineer|infrastructure|devsecops"));
+        ROLE_RULES.put(RoleCategory.SECURITY, words("security|appsec|penetration|pentest|infosec|soc analyst"
+                + "|identity (?:&|and) access|iam engineer"));
+        // Issue #186: MLOps before data science, Kubernetes and cloud operations/architecture here.
+        ROLE_RULES.put(RoleCategory.DEVOPS_SRE_CLOUD, words("devops|sre|site reliability|platform engineer|cloud engineer"
+                + "|infrastructure|devsecops|mlops|ml ops|kubernetes|cloud operations|cloud architect(?:ure)?"));
         ROLE_RULES.put(RoleCategory.DATA_SCIENCE_ML, words("machine learning|ml engineer|data scientist|ai engineer|research scientist|nlp|computer vision|deep learning|applied scientist"));
-        ROLE_RULES.put(RoleCategory.DATA_ENGINEERING, words("data engineer|analytics engineer|etl|big data|data platform"));
+        ROLE_RULES.put(RoleCategory.DATA_ENGINEERING, words("data engineer|data engg|analytics engineer|etl|big data|data platform"));
         // After data engineering, so a "Data Analytics Engineer" stays an engineer; after security, for SOC analysts.
         ROLE_RULES.put(RoleCategory.DATA_ANALYSIS, words("data analyst|business analyst|product analyst|bi analyst"
                 + "|business intelligence|analytics analyst|reporting analyst|insights analyst|data analytics"
                 + "|business analytics|business analysis|mis analyst"));
         ROLE_RULES.put(RoleCategory.MOBILE, words("android|ios|mobile|flutter|react native"));
-        ROLE_RULES.put(RoleCategory.QA_TEST, words("qa|quality assurance|test engineer|sdet|tester|automation test"));
+        ROLE_RULES.put(RoleCategory.QA_TEST, words("qa|quality assurance|test engineer|sdet" + LEVEL + "|tester|automation test"));
         ROLE_RULES.put(RoleCategory.EMBEDDED, words("embedded|firmware|fpga|asic|hardware engineer"));
         ROLE_RULES.put(RoleCategory.FULLSTACK, words("full stack|fullstack|full-stack"));
         ROLE_RULES.put(RoleCategory.FRONTEND, words("frontend|front-end|front end|ui engineer|react developer|web developer"));
-        ROLE_RULES.put(RoleCategory.BACKEND, words("backend|back-end|back end|software engineer|software developer|sde|developer|programmer|engineer, software|java developer|python developer"));
+        // Issue #186: "SDE1", "Software Engineering", "SW Development Engineer", "Software Engr", "Developers",
+        // "Forward Deployed Engineer" and "Member of Technical Staff" are software engineers too.
+        ROLE_RULES.put(RoleCategory.BACKEND, words("backend|back-end|back end|software engineer(?:ing)?|software engr"
+                + "|software engg|software developer|software development|(?:sw|software) development engineer"
+                + "|sw engineer|sde" + LEVEL + "|mts" + LEVEL + "|member of technical staff|developers?|programmer"
+                + "|engineer, software|java developer|python developer|forward deployed engineer"));
     }
 
-    private static final Pattern INTERN = words("intern|internship|trainee|apprentice");
-    private static final Pattern NEW_GRAD = words("new grad|graduate|fresher|freshers|campus|entry level|entry-level|university");
-    private static final Pattern JUNIOR = words("junior|jr|associate|sde[- ]?i|sde[- ]?1|engineer[- ]i|engineer[- ]1|developer[- ]i|level 1");
+
+    private static final Pattern INTERN = words("intern|internship|apprentice");
+    /**
+     * Issue #186: in India a "Graduate Engineer Trainee" or "Trainee Software Engineer" is a full-time fresher job,
+     * not an internship.
+     */
+    private static final Pattern NEW_GRAD = words("new grad|graduate|fresher|freshers|campus|entry level|entry-level"
+            + "|university|trainee|trainees");
+    private static final Pattern JUNIOR = words("junior|jr|associate|sde[- ]?i|sde[- ]?1|sdet[- ]?i|sdet[- ]?1"
+            + "|mts[- ]?1|engineer[- ]i|engineer[- ]1|developer[- ]i|level 1");
     private static final Pattern STAFF_PLUS = words("staff|principal|architect|director|head of|vp|vice president|manager");
     /**
      * Issue #174: "manager" that isn't a level: product, program and project managers, and the assistant and deputy
@@ -77,6 +96,10 @@ public class FallbackTagger {
     private static final Pattern MONTHS_TO_YEARS = Pattern.compile(
             "(?<![\\d.])(\\d{1,2})\\s*months?\\s*(?:-|–|to)\\s*(\\d{1,2}(?:\\.\\d)?)\\s*\\+?\\s*(?:years|yrs|year)",
             Pattern.CASE_INSENSITIVE);
+    /** "Freshers to 2 years", "Fresher - 3 yrs": a range that starts at none (issue #186). */
+    private static final Pattern FRESHER_TO_YEARS = Pattern.compile(
+            "(?<![a-z])freshers?\\s*(?:-|–|to)\\s*(\\d{1,2}(?:\\.\\d)?)\\s*\\+?\\s*(?:years|yrs|year)",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern FRESHER_TEXT = words("fresher|freshers|recent graduate|new grad|entry level|0-1 years?|0-2 years?|0 to 2 years");
 
     private static final Map<String, String> COUNTRIES = Map.ofEntries(
@@ -84,7 +107,26 @@ public class FallbackTagger {
             Map.entry("uk", "GB"), Map.entry("canada", "CA"), Map.entry("germany", "DE"), Map.entry("singapore", "SG"),
             Map.entry("ireland", "IE"), Map.entry("netherlands", "NL"), Map.entry("france", "FR"), Map.entry("spain", "ES"),
             Map.entry("australia", "AU"), Map.entry("japan", "JP"), Map.entry("brazil", "BR"), Map.entry("poland", "PL"),
-            Map.entry("united arab emirates", "AE"), Map.entry("uae", "AE"), Map.entry("israel", "IL"));
+            Map.entry("united arab emirates", "AE"), Map.entry("uae", "AE"), Map.entry("israel", "IL"),
+            // Issue #186: more places remote jobs name, so "Remote - Philippines" isn't read as open to India.
+            Map.entry("philippines", "PH"), Map.entry("mexico", "MX"), Map.entry("argentina", "AR"),
+            Map.entry("colombia", "CO"), Map.entry("chile", "CL"), Map.entry("portugal", "PT"),
+            Map.entry("italy", "IT"), Map.entry("sweden", "SE"), Map.entry("denmark", "DK"), Map.entry("norway", "NO"),
+            Map.entry("finland", "FI"), Map.entry("switzerland", "CH"), Map.entry("austria", "AT"),
+            Map.entry("belgium", "BE"), Map.entry("czech republic", "CZ"), Map.entry("czechia", "CZ"),
+            Map.entry("romania", "RO"), Map.entry("ukraine", "UA"), Map.entry("turkey", "TR"),
+            Map.entry("south africa", "ZA"), Map.entry("nigeria", "NG"), Map.entry("kenya", "KE"),
+            Map.entry("egypt", "EG"), Map.entry("saudi arabia", "SA"), Map.entry("vietnam", "VN"),
+            Map.entry("indonesia", "ID"), Map.entry("malaysia", "MY"), Map.entry("thailand", "TH"),
+            Map.entry("china", "CN"), Map.entry("hong kong", "HK"), Map.entry("taiwan", "TW"),
+            Map.entry("south korea", "KR"), Map.entry("new zealand", "NZ"), Map.entry("pakistan", "PK"),
+            Map.entry("bangladesh", "BD"), Map.entry("sri lanka", "LK"), Map.entry("costa rica", "CR"),
+            Map.entry("peru", "PE"), Map.entry("hungary", "HU"), Map.entry("greece", "GR"),
+            Map.entry("serbia", "RS"), Map.entry("bulgaria", "BG"), Map.entry("croatia", "HR"),
+            Map.entry("estonia", "EE"), Map.entry("lithuania", "LT"), Map.entry("luxembourg", "LU"));
+
+    /** Country codes that are also Indian state codes ("Gurugram, HR"): read only as written-out names. */
+    private static final Set<String> INDIAN_STATE_CODES = Set.of("HR", "CH", "AR", "TR");
 
     private final SkillVocabulary vocabulary;
 
@@ -99,7 +141,12 @@ public class FallbackTagger {
         String text = title + "\n" + location + "\n" + description;
 
         Seniority seniority = seniority(title);
-        Years years = years(text);
+        // Issue #186: not the first "N years" anywhere ("founded 25 years ago", "a 4 year degree"), but the title's,
+        // else what the description asks of the candidate.
+        Years years = years(title);
+        if (years.min() == null) {
+            years = JobTagger.requiredYears(description);
+        }
         Double min = years.min();
         Double max = years.max();
         boolean fresher = seniority == Seniority.INTERN || seniority == Seniority.NEW_GRAD
@@ -108,7 +155,7 @@ public class FallbackTagger {
         List<String> countries = countries(location);
 
         return new PostingTags(p.id(), role(title), seniority, min, max, fresher,
-                employment(title + "\n" + description, seniority), mode,
+                employment(title, description, seniority), mode,
                 mode == WorkMode.REMOTE ? remoteScope(location, description, countries) : RemoteScope.UNKNOWN,
                 Cities.findIn(location), countries, vocabulary.findIn(title + "\n" + description, JobTagger.MAX_SKILLS),
                 null, Tagger.FALLBACK, null, now);
@@ -120,8 +167,13 @@ public class FallbackTagger {
     static Years years(String text) {
         Matcher inYears = YEARS.matcher(text);
         Matcher fromMonths = MONTHS_TO_YEARS.matcher(text);
+        Matcher fromFresher = FRESHER_TO_YEARS.matcher(text);
         boolean y = inYears.find();
         boolean m = fromMonths.find();
+        if (fromFresher.find() && (!y || fromFresher.start() <= inYears.start())
+                && (!m || fromFresher.start() <= fromMonths.start())) {
+            return new Years(0.0, cappedYears(fromFresher.group(1)));
+        }
         if (m && (!y || fromMonths.start() <= inYears.start())) {
             return new Years(Math.round(Integer.parseInt(fromMonths.group(1)) / 12.0 * 10) / 10.0,
                     cappedYears(fromMonths.group(2)));
@@ -167,15 +219,25 @@ public class FallbackTagger {
         return Seniority.UNKNOWN;
     }
 
-    private static EmploymentType employment(String text, Seniority seniority) {
-        String lower = text.toLowerCase(Locale.ROOT);
+    /** A contract job in the title: "Java Developer (Contract)", "Freelance Designer", "AI Tutor - Temporary". */
+    private static final Pattern CONTRACT_TITLE = words("contract|contractor|contractual|freelance|freelancer|temporary");
+    /**
+     * A contract job in the description, as a phrase (issue #186): a lone "contract" is as often "API contracts",
+     * "contract tests" or "a permanent contract".
+     */
+    private static final Pattern CONTRACT_TEXT = words("contract role|contract position|contract basis|contract job"
+            + "|contract opportunity|contract-to-hire|contract to hire|contractual|fixed[- ]term|freelance|freelancer"
+            + "|(?:\\d{1,2}|six|three|twelve)[- ]months? contract|contract (?:of|for) (?:\\d{1,2}|six|three|twelve) months?");
+
+    private static EmploymentType employment(String title, String description, Seniority seniority) {
+        String lower = (title + "\n" + description).toLowerCase(Locale.ROOT);
         if (seniority == Seniority.INTERN) {
             return EmploymentType.INTERNSHIP;
         }
         if (lower.contains("part-time") || lower.contains("part time")) {
             return EmploymentType.PART_TIME;
         }
-        if (words("contract|contractor|freelance").matcher(lower).find()) {
+        if (CONTRACT_TITLE.matcher(title).find() || CONTRACT_TEXT.matcher(description).find()) {
             return EmploymentType.CONTRACT;
         }
         if (lower.contains("full-time") || lower.contains("full time")) {
@@ -209,10 +271,17 @@ public class FallbackTagger {
                 || words("work from anywhere|anywhere in the world|remote worldwide|worldwide remote").matcher(description).find()) {
             return RemoteScope.WORLDWIDE;
         }
-        if (words("apac|asia|emea|europe|americas|latam|north america").matcher(location).find()) {
+        if (words("apac|asia|asia pacific|asia-pacific").matcher(location).find()) {
             return RemoteScope.REGION;
         }
-        if (countries.size() == 1 || (!location.isBlank() && !TagTriage.placeCouldFit(location))) {
+        // Issue #186: a region without India ("Remote - EMEA") or countries without India ("Remote - US & Canada")
+        // is remote around there. Country scope without India isn't open to India; unknown scope would be.
+        if (words("emea|europe|americas|latam|north america|south america|africa|middle east|oceania")
+                .matcher(location).find()) {
+            return RemoteScope.COUNTRY;
+        }
+        if (countries.size() == 1 || (!countries.isEmpty() && !countries.contains("IN"))
+                || (!location.isBlank() && !TagTriage.placeCouldFit(location))) {
             return RemoteScope.COUNTRY;
         }
         return RemoteScope.UNKNOWN;
@@ -229,7 +298,8 @@ public class FallbackTagger {
         // Lever appends the ISO code ("Pune, IN · On-site"); Indian cities imply India.
         Matcher code = Pattern.compile("\\b([A-Z]{2})\\b").matcher(location);
         while (code.find()) {
-            if (COUNTRIES.containsValue(code.group(1)) && !out.contains(code.group(1))) {
+            if (COUNTRIES.containsValue(code.group(1)) && !INDIAN_STATE_CODES.contains(code.group(1))
+                    && !out.contains(code.group(1))) {
                 out.add(code.group(1));
             }
         }

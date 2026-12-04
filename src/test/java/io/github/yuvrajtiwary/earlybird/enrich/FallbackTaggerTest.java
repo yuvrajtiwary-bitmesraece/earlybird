@@ -59,6 +59,27 @@ class FallbackTaggerTest {
         "Financial Analyst | OTHER",
         "Business Development Manager | OTHER",
         "APM Engineer | OTHER",
+        // Issue #186: software titles that used to fall through to "other".
+        "SDE1 | BACKEND",
+        "SDE2, Payments | BACKEND",
+        "SDE-III | BACKEND",
+        "MTS1 | BACKEND",
+        "Senior Member of Technical Staff | BACKEND",
+        "Software Development Engineer I | BACKEND",
+        "Staff SW Development Engineer(C/C++/Python, ARM Cortex-M/A or RISC-V) | BACKEND",
+        "2027 (6 Month) Internship - (Bengaluru) Software Engineering | BACKEND",
+        "Sr Advanced Software Engr | BACKEND",
+        "Generative AI Application Developers | BACKEND",
+        "Forward Deployed Engineer | BACKEND",
+        "SDET1 | QA_TEST",
+        "Sr Engineer - Managed Kubernetes | DEVOPS_SRE_CLOUD",
+        "AI ML Ops- Senior Engineer I | DEVOPS_SRE_CLOUD",
+        "Associate Manager Cloud Architecture | DEVOPS_SRE_CLOUD",
+        "Cloud Operations Engineer (L1) | DEVOPS_SRE_CLOUD",
+        "Identity & Access Mgmt Senior Engineer | SECURITY",
+        "Principal Engineer I - Data Engg & AI | DATA_ENGINEERING",
+        "Sales Development Representative | OTHER",
+        "Business Development Executive | OTHER",
     })
     void roleFromTitle(String title, RoleCategory role) {
         assertThat(FallbackTagger.role(title)).isEqualTo(role);
@@ -86,6 +107,13 @@ class FallbackTaggerTest {
         "Staff Engineer | STAFF_PLUS",
         "Engineering Manager | STAFF_PLUS",
         "Backend Engineer | UNKNOWN",
+        // Issue #186: trainees are freshers, not interns; codes with a level glued on.
+        "Graduate Engineer Trainee | NEW_GRAD",
+        "Trainee Software Engineer | NEW_GRAD",
+        "Summer Intern | INTERN",
+        "SDE1 | JUNIOR",
+        "SDET1 | JUNIOR",
+        "MTS 1 | JUNIOR",
     })
     void seniorityFromTitle(String title, Seniority seniority) {
         assertThat(FallbackTagger.seniority(title)).isEqualTo(seniority);
@@ -130,6 +158,9 @@ class FallbackTaggerTest {
         "10+ years in distributed systems | 10.0 | -",
         "Founded in 2015. 3+ years with Go | 3.0 | -",
         "No experience requirement stated | - | -",
+        // Issue #186: a range from none.
+        "Fresher to 2 years | 0.0 | 2.0",
+        "Freshers - 3 yrs | 0.0 | 3.0",
     })
     void yearsOfExperience(String text, Double min, Double max) {
         assertThat(FallbackTagger.years(text)).isEqualTo(new FallbackTagger.Years(min, max));
@@ -142,6 +173,32 @@ class FallbackTaggerTest {
         assertThat(t.seniority()).isEqualTo(Seniority.JUNIOR);
         assertThat(t.minYears()).isEqualTo(0.5);
         assertThat(t.fresherFriendly()).isTrue();
+    }
+
+    /** Issue #186: only the candidate's years count, not the company's, a degree's or a bond's. */
+    @Test
+    void yearsAreWhatTheJobAsksOfTheCandidate() {
+        assertThat(tag("Backend Developer", "Pune", "With over 20 years serving clients, we lead our market. "
+                + "0-1 years required.").minYears()).isZero();
+        assertThat(tag("Backend Developer", "Pune", "Founded 25 years ago. Build APIs in Java.").minYears()).isNull();
+        assertThat(tag("Backend Developer", "Pune", "A B.Tech (4 year) degree in CS. Java.").minYears()).isNull();
+        assertThat(tag("Backend Developer", "Pune", "A 2 years bond applies.").minYears()).isNull();
+        assertThat(tag("Backend Developer", "Pune", "Freshers to 2 years of experience.").fresherFriendly()).isTrue();
+        assertThat(tag("Backend Developer (3+ years)", "Pune", "Founded 25 years ago.").minYears()).isEqualTo(3.0);
+    }
+
+    /** Issue #186: a lone "contract" is as often "API contracts" or "a permanent contract". */
+    @Test
+    void aContractJobIsOneThatSaysSo() {
+        assertThat(tag("Backend Developer", "Pune", "Full-time role. You define API contracts and write contract tests.")
+                .employmentType()).isEqualTo(EmploymentType.FULL_TIME);
+        assertThat(tag("Backend Developer", "Pune", "Full-time, permanent contract.").employmentType())
+                .isEqualTo(EmploymentType.FULL_TIME);
+        assertThat(tag("Backend Developer", "Pune", "This is a 6-month contract role.").employmentType())
+                .isEqualTo(EmploymentType.CONTRACT);
+        assertThat(tag("Java Developer (Contract)", "Pune", "").employmentType()).isEqualTo(EmploymentType.CONTRACT);
+        assertThat(tag("Graduate Engineer Trainee", "Pune", "Full-time.").employmentType())
+                .isEqualTo(EmploymentType.FULL_TIME); // not an internship
     }
 
     @Test
@@ -161,7 +218,7 @@ class FallbackTaggerTest {
         assertThat(tag("Engineer", "Remote", "Work from anywhere in the world.").remoteScope())
                 .isEqualTo(RemoteScope.WORLDWIDE);
         assertThat(tag("Engineer", "Remote - India", "").remoteScope()).isEqualTo(RemoteScope.COUNTRY);
-        assertThat(tag("Engineer", "Remote (EMEA)", "").remoteScope()).isEqualTo(RemoteScope.REGION);
+        assertThat(tag("Engineer", "Remote - APAC", "").remoteScope()).isEqualTo(RemoteScope.REGION);
         assertThat(tag("Engineer", "Bengaluru", "").remoteScope()).isEqualTo(RemoteScope.UNKNOWN);
         assertThat(tag("Engineer", "Remote - Worldwide", "").remoteScope()).isEqualTo(RemoteScope.WORLDWIDE);
         // Real case (Rubrik): company boilerplate isn't a statement about where you can work from.
@@ -183,6 +240,20 @@ class FallbackTaggerTest {
         // A remote word in the location, or no location, still leaves the scope open.
         assertThat(tag("Software Engineer", "Remote", "This role is remote.").remoteScope()).isEqualTo(RemoteScope.UNKNOWN);
         assertThat(tag("Software Engineer", "", "This role is remote.").remoteScope()).isEqualTo(RemoteScope.UNKNOWN);
+    }
+
+    /** Issue #186: remote around somewhere without India isn't open to India; unknown scope would be. */
+    @Test
+    void remoteAbroadIsNotOpenToIndia() {
+        for (String place : new String[] {"Remote (EMEA)", "Remote - Europe", "Remote - US & Canada",
+                "Remote (UK, Ireland)", "Remote - Germany or Poland", "Remote - Philippines", "Remote, Mexico"}) {
+            PostingTags t = tag("Software Engineer", place, "");
+            assertThat(t.remoteScope()).as(place).isEqualTo(RemoteScope.COUNTRY);
+            assertThat(t.countries()).as(place).doesNotContain("IN");
+        }
+        assertThat(tag("Software Engineer", "Remote (Singapore, India)", "").countries()).contains("IN");
+        // A state code that is also a country code doesn't make Gurugram Croatian.
+        assertThat(tag("Software Engineer", "Gurugram, HR · Remote", "").countries()).containsExactly("IN");
     }
 
     @Test

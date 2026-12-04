@@ -75,7 +75,7 @@ public final class LeverSource implements JobSource {
                 id,
                 text(posting, "text"),
                 url,
-                SourceJob.formatLocation(places, text(posting, "country"), text(posting, "workplaceType")),
+                SourceJob.formatLocation(places, country(text(posting, "country")), text(posting, "workplaceType")),
                 Arrays.asList(text(categories, "department"), text(categories, "team")), // nulls dropped by SourceJob
                 null,
                 description(posting)));
@@ -100,5 +100,14 @@ public final class LeverSource implements JobSource {
 
     private static String nullToEmpty(String s) {
         return s == null ? "" : s;
+    }
+
+    /**
+     * Lever gives an ISO country code. India's is spelled out (issue #186): a bare "IN" is also Indiana, so the
+     * India checks ({@code CatchUp.isIndian}, a board's heat) rightly don't read it, and "tamil nadu, IN" or
+     * "Remote, IN" jobs were never caught up. Other codes stay as they are; the keyword tagger reads them.
+     */
+    static String country(String code) {
+        return code != null && code.strip().equalsIgnoreCase("IN") ? "India" : code;
     }
 }

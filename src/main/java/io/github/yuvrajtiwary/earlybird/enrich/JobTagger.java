@@ -151,6 +151,36 @@ public class JobTagger {
         return new FallbackTagger.Years(null, null);
     }
 
+    /** Years that aren't experience: "a 4 year degree", "2 years bond", "founded 25 years ago", "a 2-year programme". */
+    private static final Pattern NOT_EXPERIENCE = Pattern.compile(
+            "\\b(?:degree|bachelor'?s?|master'?s?|b\\.?tech|bond|ago|old|warranty|programmes?|programs?|course"
+                    + "|anniversary|since|history|tenure|legacy)\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * The years a description asks of the candidate, for the keyword tagger (issue #186): an experience sentence
+     * first, else the first other sentence with years that isn't about the company, a degree, a bond or an age.
+     * Never the first "N years" anywhere: "With over 20 years serving clients" hid a "0-1 years" job.
+     */
+    static FallbackTagger.Years requiredYears(String text) {
+        FallbackTagger.Years stated = statedExperience(text);
+        if (stated.min() != null || text == null) {
+            return stated;
+        }
+        for (String part : SENTENCE_BREAK.split(text)) {
+            String sentence = part.strip();
+            if (sentence.isEmpty() || sentence.length() > 300 || ABOUT_THE_COMPANY.matcher(sentence).find()
+                    || NOT_EXPERIENCE.matcher(sentence).find()) {
+                continue;
+            }
+            FallbackTagger.Years years = FallbackTagger.years(sentence);
+            if (years.min() != null && years.min() <= 15) {
+                return years;
+            }
+        }
+        return new FallbackTagger.Years(null, null);
+    }
+
     PostingTags toTags(JsonNode item, Posting p, Instant now) {
         Double min = years(item.path("min_years"));
         Double max = years(item.path("max_years"));
@@ -171,9 +201,13 @@ public class JobTagger {
         item.path("skills").forEach(s -> skills.add(s.asString("")));
         List<String> cities = new ArrayList<>();
         item.path("cities").forEach(c -> {
-            String city = Cities.normalize(c.asString(""));
-            if (!city.isBlank() && !cities.contains(city)) {
-                cities.add(city);
+            String raw = c.asString("");
+            // Issue #186: "Bengaluru, Karnataka" or "Delhi NCR" name a city without being one; find it inside.
+            List<String> named = Cities.canonical(raw).map(List::of).orElseGet(() -> Cities.findIn(raw));
+            for (String city : named.isEmpty() ? List.of(Cities.normalize(raw)) : named) {
+                if (!city.isBlank() && !cities.contains(city)) {
+                    cities.add(city);
+                }
             }
         });
         List<String> countries = new ArrayList<>();

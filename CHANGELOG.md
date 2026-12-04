@@ -129,6 +129,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- More software jobs reach you: titles like SDE1, SDE-2, SDET1, MTS1, Software Development Engineer, Software
+  Engineering, MLOps and Kubernetes roles were filed as "other" when Gemini didn't tag them. Open ones were re-tagged.
+  The keyword tagger also stopped reading a company's age, a degree or a bond as required experience, a "contract
+  tests" mention as a contract job, and a trainee role as an internship. Remote jobs in Europe, the Americas or
+  countries without India no longer reach "Remote (India)", and Lever's jobs in India are recognised as India
+  ([#186](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/186)).
 - The operator-only metrics page can't be reached without its token through an encoded address any more, and a
   first visit to /live no longer loses logo tiles to the per-address limit. Netlify can now keep the tiles, cards
   and pictures on its edge ([#184](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/184)).
