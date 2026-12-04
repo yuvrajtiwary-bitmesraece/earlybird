@@ -5,7 +5,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -85,6 +87,26 @@ class ProfileFlowsTest {
 
         verify(profiles).saveAnswers(eq(5L), eq(List.of(RoleCategory.BACKEND, RoleCategory.MOBILE)), any(),
                 anyDouble(), anyBoolean());
+        verify(recentMatches, never()).sendTo(anyLong());
+    }
+
+    /** Issue #183: /start once set up says whether alerts are on or paused, and changes neither. */
+    @Test
+    void startOnceSetUpSaysWhetherAlertsAreOnOrPaused() {
+        when(sessions.load(5)).thenReturn(Session.idle());
+        TgUser asha = new TgUser(77, false, "Asha", null);
+
+        User paused = onboarded(User.Status.PAUSED, User.Status.PAUSED);
+        when(users.findByTelegramUserId(77)).thenReturn(Optional.of(paused));
+        flows.start(asha, CHAT);
+        verify(api).sendMessage(eq(CHAT), eq(Texts.alertsPaused(profile)), isNull(), anyString());
+
+        User active = onboarded(User.Status.ACTIVE, User.Status.ACTIVE);
+        when(users.findByTelegramUserId(77)).thenReturn(Optional.of(active));
+        flows.start(asha, CHAT);
+        verify(api).sendMessage(eq(CHAT), eq(Texts.alertsOn(profile)), isNull(), anyString());
+
+        verify(users, never()).updateStatus(anyLong(), any());
         verify(recentMatches, never()).sendTo(anyLong());
     }
 

@@ -145,6 +145,13 @@ final class Texts {
         return text.append("\n<i>/jobs best matches · /prefs change anything · /help all commands</i>").toString();
     }
 
+    /** /start while alerts are paused (issue #183): /start doesn't switch them back on, so it mustn't say they're on. */
+    static String alertsPaused(Profile p) {
+        return "<b>Alerts are paused</b>\n\n" + profileCard(p) + "\n\n"
+                + "I'll stay quiet until you send /unpause."
+                + "\n<i>/jobs best matches · /prefs change anything · /help all commands</i>";
+    }
+
     // ------------------------------------------------------------------------------------ preferences
 
     static String prefs(Profile p) {

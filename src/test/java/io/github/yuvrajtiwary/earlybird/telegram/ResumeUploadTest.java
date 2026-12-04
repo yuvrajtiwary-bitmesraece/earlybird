@@ -96,7 +96,8 @@ class ResumeUploadTest {
         aNewResumeArrives();
         when(analyzer.readText(any())).thenReturn("Java developer with Spring Boot");
         when(analyzer.parse(anyString())).thenReturn(new ResumeFacts(List.of("Java"), 0.0, 2026, List.of()));
-        doThrow(new IllegalStateException("the database is down")).when(profiles).applyResume(eq(5L), any(), anyString());
+        doThrow(new IllegalStateException("the database is down"))
+                .when(profiles).applyResume(eq(5L), any(), anyString());
         Semaphore gate = new Semaphore(1);
 
         upload(gate).onDocument(user, pdf);

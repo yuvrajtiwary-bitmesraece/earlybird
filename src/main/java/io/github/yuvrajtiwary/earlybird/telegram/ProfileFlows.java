@@ -105,7 +105,11 @@ class ProfileFlows {
         }
         Session session = sessions.load(user.id());
         if (onboarded(user) && !session.state().onboarding()) {
-            profiles.find(user.id()).ifPresent(p -> api.sendMessage(chatId, Texts.alertsOn(p), null, cards.url(Card.ALL_SET)));
+            // Issue #183: /start doesn't switch paused alerts back on, so it mustn't say "Alerts are on".
+            boolean paused = user.status() == User.Status.PAUSED;
+            profiles.find(user.id()).ifPresent(p -> api.sendMessage(chatId,
+                    paused ? Texts.alertsPaused(p) : Texts.alertsOn(p), null,
+                    cards.url(paused ? Card.PREFS : Card.ALL_SET)));
             return;
         }
         if (!session.state().onboarding()) {
