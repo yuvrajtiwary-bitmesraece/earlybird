@@ -96,6 +96,21 @@ class BoardCheckerTest {
     }
 
     /**
+     * Issue #190: a check that throws counts as a failure, so the board backs off and is disabled in time, instead of
+     * staying due and crashing on every tick.
+     */
+    @Test
+    void aCheckThatCrashesCountsAsAFailedCheck() {
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean())).thenThrow(new IllegalStateException("parser bug"));
+
+        BoardCheckResult result = checker.check(checkedBefore);
+
+        assertThat(result.failed()).isTrue();
+        verify(boards).recordFailure(7, NOW, "the check crashed: IllegalStateException");
+    }
+
+    /**
      * Issue #167: the boards a pause deferred come back over five ticks, a fifth at a time, not all in the second the
      * pause ends.
      */

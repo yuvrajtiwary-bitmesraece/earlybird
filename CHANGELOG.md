@@ -134,6 +134,16 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- A job open for over a month, closed and posted again under a new id, is a repost again and isn't alerted as new
+  ([#190](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/190)).
+- A board switched back on after failing for days no longer sends every job posted while it was off as found
+  minutes ago: its next check is a first check, and only jobs published in the last 48 hours go out
+  ([#190](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/190)).
+- A board whose check crashes backs off and stops like any failing board, instead of crashing again on every tick.
+  A NUL character in a job, which the database refuses, no longer crashes it
+  ([#190](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/190)).
+- The time from publishing to alert on /stats leaves out Workday, which dates its jobs only to the day
+  ([#190](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/190)).
 - `/start` no longer says "Alerts are on" while your alerts are paused: it says they're paused and that /unpause
   turns them back on ([#183](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/183)).
 - Changing your preferences or sending a resume while alerts are paused no longer loses the open jobs that already

@@ -28,4 +28,16 @@ class SourceJobTest {
         assertThat(job.departments()).containsExactly("Eng");
         assertThat(job.description().length()).isLessThanOrEqualTo(SourceJob.MAX_DESCRIPTION);
     }
+
+    /** Issue #190: Postgres text can't hold U+0000, and one failed the whole board's check on every tick. */
+    @Test
+    void dropsNulCharactersThePostgresTextTypeRefuses() {
+        var job = new SourceJob("JR\u00001", "Software\u0000 Engineer", "https://x/\u0000a", "Pune\u0000",
+                List.of("Eng\u0000", "\u0000"), null, "Build\u0000 things");
+
+        assertThat(List.of(job.externalId(), job.title(), job.url(), job.locationRaw(), job.description()))
+                .containsExactly("JR1", "Software Engineer", "https://x/a", "Pune", "Build things");
+        assertThat(job.departments()).containsExactly("Eng");
+        assertThat(new SourceJob("1", "T", "u", "\u0000 ", List.of(), null, null).locationRaw()).isNull();
+    }
 }

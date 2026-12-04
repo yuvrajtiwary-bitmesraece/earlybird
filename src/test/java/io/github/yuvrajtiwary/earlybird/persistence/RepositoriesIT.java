@@ -122,6 +122,32 @@ class RepositoriesIT {
         assertThat(postings.findById(sameJobNewId.id())).isEmpty();
     }
 
+    /**
+     * Issue #190: a repost is the same fingerprint on a job still open, or closed within the window, however long ago
+     * it was first seen. A job open for 45 days, closed and posted again under a new id is a repost.
+     */
+    @Test
+    void aFingerprintCountsAsSeenWhileItsJobIsOpenOrRecentlyClosed() {
+        Board board = newBoard();
+        Instant since = NOW.minus(java.time.Duration.ofDays(30));
+        String open = "hash-open-" + UUID.randomUUID();
+        String closedLately = "hash-closed-lately-" + UUID.randomUUID();
+        String closedLongAgo = "hash-closed-long-ago-" + UUID.randomUUID();
+        insertSeen(board, open, NOW.minus(java.time.Duration.ofDays(45)), null);
+        insertSeen(board, closedLately, NOW.minus(java.time.Duration.ofDays(60)), NOW.minus(java.time.Duration.ofDays(2)));
+        insertSeen(board, closedLongAgo, NOW.minus(java.time.Duration.ofDays(90)), NOW.minus(java.time.Duration.ofDays(40)));
+
+        assertThat(postings.findHashesSeenSince(List.of(open, closedLately, closedLongAgo, "hash-never"), since))
+                .containsExactlyInAnyOrder(open, closedLately);
+    }
+
+    private void insertSeen(Board board, String hash, Instant firstSeen, Instant closedAt) {
+        assertThat(postings.insertIfAbsent(new Posting(Ids.newId(), board.id(), board.source(), "ext-" + UUID.randomUUID(),
+                "https://boards.example.com/jobs/2", "Backend Engineer I", "ExampleCo", "Bengaluru, India", List.of(),
+                null, firstSeen, closedAt == null ? NOW : closedAt, 0, closedAt, hash, null, false, null, false)))
+                .isTrue();
+    }
+
     @Test
     void tagsRoundTripAndAnUpsertReplacesThem() {
         Posting posting = newPosting(newBoard());
@@ -319,6 +345,7 @@ class RepositoriesIT {
     void aFailingBoardBacksOffThenIsDisabled() {
         Board board = newBoard();
         Instant now = Instant.parse("2026-11-27T08:00:00Z");
+        boards.recordSuccess(board.id(), now.minusSeconds(86_400), 12, "W/\"1\"");
         long[] expectedWaits = {180, 360, 720, 1440, 2880, 3600, 3600};
         for (long wait : expectedWaits) {
             assertThat(boards.recordFailure(board.id(), now, "HTTP 503")).isFalse();
@@ -341,6 +368,9 @@ class RepositoriesIT {
         assertThat(back.enabled()).isTrue();
         assertThat(back.consecutiveFailures()).isZero();
         assertThat(boards.findDue(now)).extracting(Board::id).contains(board.id());
+        // Issue #190: its next check is a baseline, so the jobs posted while it was off don't go out as new.
+        assertThat(back.lastSuccessAt()).isNull();
+        assertThat(back.etag()).isNull();
     }
 
     /** Issue #124: a board its source didn't ask, during a pause after a 429, waits for the pause and nothing else. */
