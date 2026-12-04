@@ -69,4 +69,14 @@ class HealthIT {
             assertThat(right.body()).contains("jvm_memory_used_bytes", "process_uptime_seconds", "process_memory_rss_bytes");
         }
     }
+
+    /** Issue #184: routing decodes the path and drops {@code ;} parameters, so these reach the endpoint too. */
+    @Test
+    void anEncodedOrDecoratedPathDoesNotSkipTheToken() throws Exception {
+        for (String path : new String[] {"/actuator/%70rometheus", "/actuator;x/prometheus"}) {
+            HttpResponse<String> response = get(path);
+            assertThat(response.statusCode()).as(path).isEqualTo(401);
+            assertThat(response.body()).as(path).doesNotContain("jvm_memory_used_bytes");
+        }
+    }
 }

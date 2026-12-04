@@ -3,6 +3,7 @@ package io.github.yuvrajtiwary.earlybird.web;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import io.github.yuvrajtiwary.earlybird.common.AdminAlerts;
+import io.github.yuvrajtiwary.earlybird.common.RequestPaths;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -21,29 +22,34 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *
  * <ul>
  *   <li><b>Per address:</b> pages and API a burst of 60, then 1 a second; images a burst of 30, then 1 every 10
- *       seconds. Over that: 429 with Retry-After. The address is {@code CF-Connecting-IP}, set by Render's
- *       Cloudflare edge, else the first {@code X-Forwarded-For} entry.
+ *       seconds; the small year-cached files a page pulls in (logo tiles, pictures, stylesheet, script, icons) a
+ *       burst of 300, then 5 a second (issue #184: /live alone links about 60 tiles). Over that: 429 with
+ *       Retry-After. The address is {@code CF-Connecting-IP}, set by Render's Cloudflare edge, else the first
+ *       {@code X-Forwarded-For} entry. Through the Netlify proxy that is Netlify's address, shared by its visitors.
  *   <li><b>Telegram's preview fetcher</b> skips the per-address limit for images: it downloads every new card and
  *       logo, from a few addresses, and a burst of new alerts would otherwise lose their logos. Its images still
  *       count toward the budget below, so pretending to be it gains nothing over using many addresses.
  *   <li><b>For everyone together:</b> budgets sized to the bandwidth, about 20,000 page views and 500 images a day
- *       with bursts on top. Past them: 503, and the admin hears once a day.
+ *       with bursts on top. Past them: 503, and the admin hears once a day. Static files have no count of their
+ *       own: they are small, and the byte budget below caps them.
  *   <li><b>Bytes</b> (issue #143): requests vary twentyfold in size (a 3 KB tile, a 70 KB card, an uncompressed
  *       /live), so the {@link OutboundBudget} also caps what the web layer actually sends in a day. Past it: 503 until
  *       00:00 UTC, and the admin hears once.
  *   <li><b>Never limited:</b> Telegram's webhook (secret-checked), {@code /internal/*} (QStash-signed) and
  *       {@code /actuator/*} (Render's health checks; the metrics need a token).
  * </ul>
- * Buckets per address live in a bounded cache, so a flood from many addresses can't grow memory without limit.
+ * Paths are judged decoded and normalised ({@link RequestPaths}), as routing sees them, so {@code /actuator;x/...}
+ * can't pass for an exempt path or slip past one (issue #184). Buckets per address live in a bounded cache, so a flood from many addresses can't grow memory without limit.
  */
 class TrafficLimits extends OncePerRequestFilter {
 
-    enum Kind { PAGE, IMAGE }
+    enum Kind { PAGE, IMAGE, STATIC }
 
     record Rate(double capacity, double perSecond) {}
 
     static final Rate PAGE_PER_ADDRESS = new Rate(60, 1);
     static final Rate IMAGE_PER_ADDRESS = new Rate(30, 0.1);
+    static final Rate STATIC_PER_ADDRESS = new Rate(300, 5);
     static final Rate PAGES_FOR_EVERYONE = new Rate(2_000, 20_000 / 86_400.0);
     static final Rate IMAGES_FOR_EVERYONE = new Rate(200, 500 / 86_400.0);
     static final int ADDRESSES_TRACKED = 20_000;
@@ -77,19 +83,22 @@ class TrafficLimits extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = RequestPaths.of(request);
         return path.startsWith("/telegram/") || path.startsWith("/internal/") || path.startsWith("/actuator/");
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        Kind kind = kindOf(request.getRequestURI());
+        Kind kind = kindOf(RequestPaths.of(request));
         long now = nanoTime.getAsLong();
         if (!(kind == Kind.IMAGE && isTelegramPreview(request))) {
             String address = clientAddress(request);
-            Bucket mine = perAddress.get(kind + " " + address,
-                    key -> new Bucket(kind == Kind.IMAGE ? IMAGE_PER_ADDRESS : PAGE_PER_ADDRESS, now));
+            Bucket mine = perAddress.get(kind + " " + address, key -> new Bucket(switch (kind) {
+                case PAGE -> PAGE_PER_ADDRESS;
+                case IMAGE -> IMAGE_PER_ADDRESS;
+                case STATIC -> STATIC_PER_ADDRESS;
+            }, now));
             double wait = mine.take(now);
             if (wait > 0) {
                 refuse(response, 429, wait, kind, "address", "Too many requests from your address. Please slow down.");
@@ -101,6 +110,10 @@ class TrafficLimits extends OncePerRequestFilter {
             admin.get().notifyOncePerDay("traffic-bytes", "<b>Website traffic budget reached</b>\nThe website sent its "
                     + OutboundBudget.DAILY_BYTES / (1024 * 1024) + " MB for today, so pages and images are refused with "
                     + "503 until 00:00 UTC. It keeps the service within Render's 5 GB a month.");
+            return;
+        }
+        if (kind == Kind.STATIC) {
+            chain.doFilter(request, response);
             return;
         }
         Bucket everyone = kind == Kind.IMAGE ? images : pages;
@@ -129,13 +142,16 @@ class TrafficLimits extends OncePerRequestFilter {
     }
 
     /**
-     * Cards and logo cards are images, with the tight image limits. The small logo tiles in job lists
-     * ({@code /logos/mini/}, about 3 KB, issue #94) count as pages: a list shows up to 50 of them at once, and each
-     * is cached for a year, so they would trip the image limits on a first visit without costing what an image does.
+     * Cards and logo cards are images, with the tight image limits. The files a page pulls in are static: the small
+     * logo tiles in job lists ({@code /logos/mini/}, about 3 KB, issue #94; /live shows up to 100 rows), the site's
+     * pictures, stylesheet, script and icons. Browsers keep them, so a visitor fetches each once, but a first visit
+     * fetches dozens at once, more than the page limit's burst (issue #184).
      */
     static Kind kindOf(String path) {
-        if (path.startsWith("/logos/mini/")) {
-            return Kind.PAGE;
+        if (path.startsWith("/logos/mini/") || path.startsWith("/img/") || path.equals("/style.css")
+                || path.equals("/live.js") || path.equals("/favicon.ico") || path.equals("/apple-touch-icon.png")
+                || path.equals("/robots.txt")) {
+            return Kind.STATIC;
         }
         return path.startsWith("/cards/") || path.startsWith("/logos/") ? Kind.IMAGE : Kind.PAGE;
     }
