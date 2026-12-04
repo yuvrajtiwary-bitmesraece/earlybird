@@ -67,7 +67,7 @@ class JobTaggerTest {
                 {"postings": [
                   {"id": "p1", "role_category": "backend", "seniority": "junior", "min_years": 0, "max_years": 2,
                    "fresher_friendly": true, "employment_type": "full_time", "work_mode": "hybrid", "remote_scope": "unknown",
-                   "cities": ["Bangalore"], "countries": ["in", "INDIA"], "skills": ["Java", "springboot", "k8s", "teamwork"],
+                   "cities": ["Bangalore", "Pune, Maharashtra", "Delhi NCR", "Seattle"], "countries": ["in", "INDIA"], "skills": ["Java", "springboot", "k8s", "teamwork"],
                    "summary": "Builds backend services."},
                   {"id": "p2", "role_category": "astronaut", "seniority": "senior", "min_years": 99, "max_years": 3,
                    "fresher_friendly": false, "employment_type": "full_time", "work_mode": "onsite", "remote_scope": "unknown",
@@ -83,7 +83,8 @@ class JobTaggerTest {
         PostingTags b = tags.get(backend.id());
         assertThat(b.roleCategory()).isEqualTo(RoleCategory.BACKEND);
         assertThat(b.workMode()).isEqualTo(WorkMode.HYBRID);
-        assertThat(b.cities()).containsExactly("Bengaluru");          // canonical spelling
+        // Canonical spelling; issue #186: a city found inside a longer answer; a foreign city as written.
+        assertThat(b.cities()).containsExactly("Bengaluru", "Pune", "Delhi", "Seattle");
         assertThat(b.countries()).containsExactly("IN");              // "INDIA" isn't an ISO code: dropped
         assertThat(b.skills()).containsExactly("Java", "Spring Boot", "Kubernetes"); // normalized, soft skill dropped
         assertThat(b.model()).isEqualTo("gemini-test");

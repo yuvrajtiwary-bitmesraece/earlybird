@@ -34,6 +34,9 @@ class TagTriageTest {
         // Issue #174: product, analyst and engineering-manager roles are worth a call too, if not senior.
         "Associate Product Manager               | Bengaluru, India                  | true",
         "Business Analyst                        | Gurugram, Haryana, India          | true",
+        // Issue #186: a level glued to the code used to hide it from the tech screen.
+        "SDE1                                    | Bengaluru, India                  | true",
+        "SDET1                                   | Remote                            | true",
         "Director, Product Management            | Bengaluru, India                  | false",
         // Abroad with no remote word: no user's place fits.
         "Software Engineer, Backend              | South San Francisco, CA           | false",
