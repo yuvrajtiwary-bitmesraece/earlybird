@@ -39,6 +39,18 @@ class MetricsAccessTest {
         assertThat(call(filter, "/actuator/health/liveness", null).getStatus()).isEqualTo(299); // other paths untouched
     }
 
+    /** Issue #184: Spring routes these to the endpoint too, so the filter must see them as the endpoint. */
+    @Test
+    void encodedOrDecoratedPathsToTheEndpointNeedTheTokenToo() throws Exception {
+        MetricsAccess filter = new MetricsAccess(() -> "s3cret");
+
+        for (String path : new String[] {"/actuator/%70rometheus", "/actuator;x/prometheus", "/actuator//prometheus",
+                "/actuator/./prometheus", "/actuator/health/../prometheus", "/ACTUATOR/prometheus"}) {
+            assertThat(call(filter, path, null).getStatus()).as(path).isEqualTo(401);
+            assertThat(call(filter, path, "Bearer s3cret").getStatus()).as(path).isEqualTo(299);
+        }
+    }
+
     @Test
     void withoutATokenTheEndpointDoesNotExist() throws Exception {
         assertThat(call(new MetricsAccess(() -> ""), MetricsAccess.PATH, "Bearer ").getStatus()).isEqualTo(404);
