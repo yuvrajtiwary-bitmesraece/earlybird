@@ -148,6 +148,20 @@ class RepositoriesIT {
                 .isTrue();
     }
 
+    /** Issue #193: a stopped board's jobs close, and those it still lists reopen when it answers again. */
+    @Test
+    void aStoppedBoardsJobsCloseAndReopenIfStillListed() {
+        Posting posting = newPosting(newBoard());
+        Instant later = NOW.plusSeconds(3600);
+
+        assertThat(postings.closeAllOpen(posting.boardId(), later)).containsExactly(posting.id());
+        assertThat(postings.findById(posting.id()).orElseThrow().closedAt()).isEqualTo(later);
+        assertThat(postings.closeAllOpen(posting.boardId(), later)).as("nothing open is left").isEmpty();
+
+        postings.markSeen(posting.boardId(), List.of(posting.externalId()), later.plusSeconds(60));
+        assertThat(postings.findById(posting.id()).orElseThrow().closedAt()).isNull();
+    }
+
     @Test
     void tagsRoundTripAndAnUpsertReplacesThem() {
         Posting posting = newPosting(newBoard());

@@ -83,7 +83,20 @@ public class BoardChecker {
     private void failed(Board board, boolean disabled, String error) {
         if (disabled) {
             log.warn(disabledMessage(board, error));
+            closeJobsOf(board);
         }
+    }
+
+    /**
+     * Issue #193: a board that stopped can't say when its jobs close, and most stop because the company removed the
+     * board, so its jobs close now: they leave /live and /jobs, and their queued alerts are cancelled. They used to
+     * stay open for good. If the board answers again, its next check reopens the ones still listed.
+     */
+    private void closeJobsOf(Board board) {
+        Instant now = clock.instant();
+        List<UUID> closed = postings.closeAllOpen(board.id(), now);
+        log.info("Board {} stopped: closed its {} open jobs", board.id(), closed.size());
+        publishClosed(closed, now);
     }
 
     /**
