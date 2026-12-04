@@ -15,6 +15,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
 ## [Unreleased]
 
 ### Added
+- Zoho Recruit, an eighth source, and 26 Indian IT and product companies that hire through it: NPCI, Yubi,
+  Wissen, Algoleap, iLink Digital, Indium, Quadeye, nCircle Tech, SRM Technologies and more, with about 430 open
+  India tech jobs. One request reads a whole board, and a board is checked at most every 15 minutes
+  ([#195](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/195)).
 - Experience choices of 3–5, 5–8 and 8+ years, so experienced SDEs, analysts and product and engineering managers
   get the senior, lead, staff and manager jobs their years fit. The bot stopped at 2–3 years, and senior and staff+
   jobs reached nobody, engineering-manager jobs included. A job whose stated maximum is well below your years (a

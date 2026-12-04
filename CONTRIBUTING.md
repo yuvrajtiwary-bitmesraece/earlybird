@@ -84,12 +84,15 @@ You need **JDK 25**; the Maven wrapper fetches Maven. Docker is optional.
 
 Board discovery (issue #28) adds most companies by itself: once a month it proposes every board on Greenhouse, Ashby, Lever or Keka that has open tech jobs in India. Add one by hand when discovery misses it, for example because Common Crawl hasn't seen its board yet:
 
-1. Find the company's board on Greenhouse, Lever, Ashby, Keka, Workday, Eightfold or Oracle Recruiting Cloud. The token
-   is the part of the board URL after the host, or the Keka subdomain. For Workday it's `{tenant}.{wdN}.{site}` from
-   `https://{tenant}.{wdN}.myworkdayjobs.com/{site}`, e.g. `nvidia.wd5.NVIDIAExternalCareerSite`. For Eightfold it's
+1. Find the company's board on Greenhouse, Lever, Ashby, Keka, Workday, Eightfold, Oracle Recruiting Cloud or Zoho
+   Recruit. The token is the part of the board URL after the host, or the Keka subdomain. For Workday it's
+   `{tenant}.{wdN}.{site}` from `https://{tenant}.{wdN}.myworkdayjobs.com/{site}`, e.g.
+   `nvidia.wd5.NVIDIAExternalCareerSite`. For Eightfold it's
    the careers site's host, e.g. `apply.careers.microsoft.com`, or `vodafone.eightfold.ai` on Eightfold's own hosting.
    For Oracle Recruiting Cloud it's `{siteNumber}.{host}` from
    `https://{host}/hcmUI/CandidateExperience/en/sites/{siteNumber}`, e.g. `CX_45001.eeho.fa.us2.oraclecloud.com`.
+   For Zoho Recruit it's the careers site's host, e.g. `acme.zohorecruit.in` from
+   `https://acme.zohorecruit.in/jobs/Careers`.
 2. Add a row to `src/main/resources/boards/seed-boards.csv` (`source,token,domain,company`), keeping the file sorted
    by company.
 3. Check it answers:
