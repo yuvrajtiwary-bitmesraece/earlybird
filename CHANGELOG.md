@@ -15,6 +15,11 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
 ## [Unreleased]
 
 ### Added
+- Experience choices of 3–5, 5–8 and 8+ years, so experienced SDEs, analysts and product and engineering managers
+  get the senior, lead, staff and manager jobs their years fit. The bot stopped at 2–3 years, and senior and staff+
+  jobs reached nobody, engineering-manager jobs included. A job whose stated maximum is well below your years (a
+  "0–2 years" job for someone with 6) no longer reaches you. Nothing changes for 0–3 years, except that mid-level
+  jobs with no years stated now reach people with 1–3 years ([#188](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/188)).
 - 11 more companies found by December's board discovery, among them AlphaSense, AlphaGrep Securities, Celigo,
   MoonPay, Mistral, Backblaze and TranZact ([#179](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/179)).
 - 19 more companies from the scheduled December discovery run, among them Inc42, Ketto, disprz, amber, Procol,
@@ -129,6 +134,18 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- The evening digest can't arrive twice: a second delivery of the 20:00 call (QStash delivers at least once) sent
+  everyone the quiet-day note again, even people who had just got their digest
+  ([#188](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/188)).
+- With Redis away, the daily alert cap let one alert fewer through than you chose
+  ([#188](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/188)).
+- A profile without skills (the resume step skipped) scored 0 on every job's skills, so only perfect matches on
+  everything else reached it. Skills now count as half a match until you add some
+  ([#188](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/188)).
+- A rejected Gemini call (a bad key or a retired model) pauses Gemini as repeated failures do, so a
+  misconfiguration can't spend the day's calls ([#188](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/188)).
+- Senior product, program and project manager jobs were tagged with no level, which let them reach freshers when
+  no years were stated. They are senior again ([#188](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/188)).
 - More software jobs reach you: titles like SDE1, SDE-2, SDET1, MTS1, Software Development Engineer, Software
   Engineering, MLOps and Kubernetes roles were filed as "other" when Gemini didn't tag them. Open ones were re-tagged.
   The keyword tagger also stopped reading a company's age, a degree or a bond as required experience, a "contract

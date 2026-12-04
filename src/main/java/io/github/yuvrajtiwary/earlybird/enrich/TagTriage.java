@@ -16,7 +16,9 @@ import java.util.regex.Pattern;
  * the title and location alone, and its tags for them are good enough.
  *
  * <p>The screen uses the keyword tagger's own role and seniority rules, so a posting it skips gets tags that agree:
- * a senior title is tagged senior, which matches nobody.
+ * a senior title is tagged senior. Since issue #188 those reach users with the years for them, and the keyword tags
+ * (role, seniority, stated years, place and skills) are enough for that; Gemini's calls stay with the early-career
+ * postings, where the finer points (fresher-friendly, internship or not) decide who gets them.
  */
 final class TagTriage {
 

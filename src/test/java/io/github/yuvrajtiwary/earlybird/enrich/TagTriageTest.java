@@ -41,7 +41,7 @@ class TagTriageTest {
         // Abroad with no remote word: no user's place fits.
         "Software Engineer, Backend              | South San Francisco, CA           | false",
         "Backend Engineer                        | Indianapolis, IN                  | false",
-        // Senior or staff+: matches nobody.
+        // Senior or staff+: the keyword tags are enough for the experienced users these reach (issue #188).
         "Senior Software Engineer                | Bengaluru, India                  | false",
         "Lead Engineer - R01570887               | Bangalore, Karnataka, India       | false",
         "Principal Applied Scientist             | Hyderabad, India                  | false",
@@ -59,7 +59,7 @@ class TagTriageTest {
     @Test
     void theScreenAgreesWithTheKeywordTagsASkippedPostingGets() {
         FallbackTagger fallback = new FallbackTagger(SkillVocabulary.fromClasspath());
-        // Skipped as senior, so the keyword tags say senior and the posting matches nobody.
+        // Skipped as senior, so the keyword tags say senior and the posting reaches only users with the years.
         assertThat(fallback.tag(posting("Lead Engineer", "Pune"), Instant.EPOCH).seniority().name())
                 .isIn("SENIOR", "STAFF_PLUS");
         // Asked, because the keyword tagger would call it staff+ though it's a title at every level.
