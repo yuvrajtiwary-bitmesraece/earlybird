@@ -244,8 +244,8 @@ Read-only and no login, in the bot's navy and alpenglow look. The only JavaScrip
 | 2026-11-27 | Kafka unreachable at startup | App started (14.6 s), health `DEGRADED`, readiness `UP`, one log line per outage | Laptop, Kafka pointed at a closed port |
 | 2026-11-29 | Outbound bandwidth, every board every 3 minutes | ~7 MB/h (~5.2 GB/month, over the 5 GB free allowance): ~5,550 board checks/h at ~1.3 KB each, finding ~1 new job/h; 18 of 342 boards had a live India or remote job in the last week | Production: Render Metrics + the `ticks` table |
 | 2026-11-30 | Memory 3–5 min after a deploy | 292 MB resident; heap 61 MB used of 108 MB committed (ceiling 298 MB); metaspace 94 MB, class space 13 MB, code cache 15 MB; 51 threads; GC overhead 1.3%. The heap ceiling plus ~120 MB outside it could pass 512 MB, so it went down to 40% ([#63](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/63)) | Production, `/actuator/prometheus`, `MaxRAMPercentage=60` |
+| 2026-12-03 – 12-04 | Memory as the app runs, after [#64](https://github.com/yuvrajtiwary-bitmesraece/earlybird/pull/64) | 295 MB resident after 9 minutes (heap 85 MB used, 125 MB outside it: metaspace 95, class space 13, code cache 17; 53 threads; GC overhead 0.15%), 300 MB after 18 minutes, 391 MB after 69 minutes. The heap fills toward its 199 MB ceiling before a full collection, and the collector keeps the memory it has taken, so resident memory levels off near the ceiling plus what's outside the heap: about 400 MB of 512. Each deploy restarts the instance, several times a day, so 69 minutes is the longest run measured | Production, `/actuator/prometheus`, `MaxRAMPercentage=40`, `MALLOC_ARENA_MAX=2` |
 
-Production figures (Render, 0.1 CPU / 512 MB) will be added in Block 8.
 
 ## Project layout
 
