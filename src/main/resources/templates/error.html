@@ -1,9 +1,10 @@
 <!DOCTYPE html>
 <html lang="en" xmlns:th="http://www.thymeleaf.org">
-<!--
-  Issue #193: the page Spring Boot shows for an error, instead of its "Whitelabel Error Page". It is rendered outside the
+<!--/*
+  Issue #193: the page Spring Boot shows for an error, instead of its own default page. It is rendered outside the
   site's controllers, so it uses nothing from their model (the nav and footer need it), only the status Boot sets.
--->
+  A parser-level comment, so it never reaches the browser.
+*/-->
 <head th:replace="~{fragments :: head(${status == 404 ? 'Page not found' : 'Something went wrong'}, false)}"></head>
 <body th:with="missing=${status == 404}, ours=${status == null or status >= 500}">
 <main id="content" tabindex="-1" class="page wrap">
