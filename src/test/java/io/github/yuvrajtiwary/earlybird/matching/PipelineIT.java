@@ -76,6 +76,12 @@ class PipelineIT extends PipelineFixtures {
         assertThat(messagesTo(keen)).hasSize(2).last().satisfies(m -> assertThat(m)
                 .contains("Your evening digest", "Nothing more today: 1 job reached you as an alert")
                 .doesNotContain("Backend Engineer (Java)"));
+
+        // Issue #188: QStash delivers the 20:00 call at least once. A second run the same evening sends nobody
+        // anything, where it used to send both of them the quiet-day note.
+        digest.sendAll();
+        assertThat(messagesTo(picky)).hasSize(1);
+        assertThat(messagesTo(keen)).hasSize(2);
     }
 
     @Test

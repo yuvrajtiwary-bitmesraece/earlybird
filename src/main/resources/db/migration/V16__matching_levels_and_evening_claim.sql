@@ -1,5 +1,9 @@
 -- Issue #188.
 
+-- One evening message a day: the digest call may arrive twice (QStash delivers at least once), and a second run
+-- sent everyone the quiet-day note again. The day (IST) of the last digest or note sent to each user.
+alter table users add column last_evening_on date;
+
 -- V14 turned staff+ product, program and project manager postings into "unknown" unless a staff-level word was in
 -- the title, but missed "Senior", "Sr" and "Lead". Those are senior, as the keyword tagger says, and unknown reached
 -- freshers when no years were stated.
