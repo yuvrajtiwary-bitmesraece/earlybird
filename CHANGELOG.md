@@ -144,6 +144,22 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#190](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/190)).
 - The time from publishing to alert on /stats leaves out Workday, which dates its jobs only to the day
   ([#190](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/190)).
+- `/start` no longer says "Alerts are on" while your alerts are paused: it says they're paused and that /unpause
+  turns them back on ([#183](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/183)).
+- Changing your preferences or sending a resume while alerts are paused no longer loses the open jobs that already
+  match you. They were skipped then, and never offered again after /unpause
+  ([#183](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/183)).
+- A button on an old setup message, such as "2–3 years", no longer changes your saved experience or internships
+  days later. An experience or internships picker from /prefs sent before this fix says it's out of date; open
+  /prefs again ([#183](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/183)).
+- A resume the bot couldn't read (a scanned, password-protected, broken or very slow PDF) no longer counts towards
+  your three new resumes a day, and neither does one turned away because everyone's daily limit was reached
+  ([#183](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/183)).
+- A resume that fails to read for an unexpected reason gets a reply asking you to send it again, instead of
+  "Reading your resume…" staying on screen with no answer
+  ([#183](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/183)).
+- `/skills add Kafka` and other commands work when the words after the command start on the next line or after a
+  no-break space ([#183](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/183)).
 - The evening digest can't arrive twice: a second delivery of the 20:00 call (QStash delivers at least once) sent
   everyone the quiet-day note again, even people who had just got their digest
   ([#188](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/188)).

@@ -34,6 +34,15 @@ class TextsTest {
                 "Under 1 year", "included", "Java, Spring Boot");
     }
 
+    /** Issue #183: /start doesn't switch paused alerts back on, so it says they're paused and how to resume them. */
+    @Test
+    void theSummaryForAPausedUserSaysSo() {
+        String text = Texts.alertsPaused(profile(List.of("Java")));
+
+        assertThat(text).contains("Alerts are paused", "/unpause", "Backend, Full-stack", "Java")
+                .doesNotContain("Alerts are on", "within minutes");
+    }
+
     @Test
     void noSkillsYetSuggestsUploadingAResume() {
         assertThat(Texts.alertsOn(profile(List.of()))).contains("/upload");
@@ -180,7 +189,8 @@ class TextsTest {
                 Texts.stepLocations(roles), Texts.stepExperience(roles, places), Texts.stepInternships(roles, places, 0),
                 Texts.stepResume(), Texts.alertsOn(profile(List.of("C++"))), Texts.alertsOn(profile(List.of())),
                 Texts.alertsOn(profile(List.of("Go")), 3), Texts.alertsOn(profile(List.of("Go")), 1),
-                Texts.alertsOn(profile(List.of("Go")), 0), Texts.prefs(profile(List.of("Go"))),
+                Texts.alertsOn(profile(List.of("Go")), 0), Texts.alertsPaused(profile(List.of("<Go>"))),
+                Texts.prefs(profile(List.of("Go"))),
                 Texts.editRoles(), Texts.editLocations(), Texts.editExperience(), Texts.editInternships(),
                 Texts.minScorePrompt(), Texts.dailyCapPrompt(), Texts.uploadPrompt(), Texts.resumeRead(facts, 0),
                 Texts.resumeRead(new ResumeFacts(List.of(), null, null, List.of()), 0), Texts.sameResume(profile(List.of("Go"))),
@@ -188,7 +198,7 @@ class TextsTest {
                 Texts.stats(new UserStats(0, 0, 0, 0, 0, 0, null)), Texts.stats(new UserStats(1, 1, 0, 1, 1, 0, "K<8s>")),
                 Texts.help(), Texts.confirmDelete(), Texts.deleted(), Texts.keptEverything(), Texts.needStart(),
                 Texts.finishSetupFirst(), Texts.paused(), Texts.unpaused(), Texts.unknownCommand(), Texts.notACommand(),
-                Texts.sendPdfFirst(), Texts.slowDown(), Texts.newUsersFull(), Texts.resumeBusy(), Texts.jobs(List.of(), NOW),
+                Texts.sendPdfFirst(), Texts.slowDown(), Texts.newUsersFull(), Texts.resumeBusy(), Texts.resumeFailed(), Texts.jobs(List.of(), NOW),
                 Texts.jobs(List.of(openMatch("<Lead>", "R&D", "https://x.com/?a=<b>", null)), NOW)));
         for (var reason : io.github.yuvrajtiwary.earlybird.profiles.ResumeAnalyzer.ResumeException.Reason.values()) {
             all.add(Texts.resumeProblem(reason));

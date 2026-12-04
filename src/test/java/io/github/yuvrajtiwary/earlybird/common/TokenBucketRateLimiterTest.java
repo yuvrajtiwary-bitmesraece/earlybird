@@ -92,6 +92,31 @@ class TokenBucketRateLimiterTest {
         assertThat(granted).hasValue(25);
     }
 
+    /** Issue #183: a token taken for work that didn't happen can be put back, but never past capacity. */
+    @Test
+    void aTokenGivenBackCanBeTakenAgainButCapacityHolds() {
+        Bandwidth resumes = new Bandwidth(3, 3 / 86_400.0);
+        for (int i = 0; i < 3; i++) {
+            limiter.tryAcquire("bot:resumes:7", resumes);
+        }
+        assertThat(limiter.tryAcquire("bot:resumes:7", resumes)).isPositive();
+
+        limiter.giveBack("bot:resumes:7", resumes);
+        assertThat(limiter.tryAcquire("bot:resumes:7", resumes)).isZero();
+        assertThat(limiter.tryAcquire("bot:resumes:7", resumes)).isPositive();
+
+        for (int i = 0; i < 5; i++) {
+            limiter.giveBack("bot:resumes:7", resumes);
+        }
+        limiter.giveBack("bot:resumes:8", resumes); // never taken from: still just full
+        for (String key : new String[] {"bot:resumes:7", "bot:resumes:8"}) {
+            for (int i = 0; i < 3; i++) {
+                assertThat(limiter.tryAcquire(key, resumes)).as(key).isZero();
+            }
+            assertThat(limiter.tryAcquire(key, resumes)).as(key).isPositive();
+        }
+    }
+
     @Test
     void rejectsNonsenseBandwidths() {
         assertThatThrownBy(() -> new Bandwidth(0, 1)).isInstanceOf(IllegalArgumentException.class);

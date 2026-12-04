@@ -67,11 +67,19 @@ class ProfileFlows {
      * After onboarding or a change that affects matching: up to 3 matches among open jobs from the last 30 days
      * (the matcher role; absent in a bot-only process). They arrive as normal alerts, labelled as recent.
      *
-     * @return how many were sent, or -1 in a process without the matcher role
+     * <p>Only while alerts are on (issue #183). For a paused user the Notifier skips each one as inactive, and a job
+     * that already has an alert row is never matched again, so they'd be lost for good after /unpause. The status is
+     * read again because the caller's copy may predate a /pause, or onboarding's switch to active.
+     *
+     * @return how many were sent (0 while alerts are off), or -1 in a process without the matcher role
      */
     int sendRecentMatches(User user) {
         RecentMatches r = recentMatches.getIfAvailable();
-        return r == null ? -1 : r.sendTo(user.id());
+        if (r == null) {
+            return -1;
+        }
+        boolean alertsOn = users.findById(user.id()).map(u -> u.status() == User.Status.ACTIVE).orElse(false);
+        return alertsOn ? r.sendTo(user.id()) : 0;
     }
 
     /** /jobs: the user's best open matches right now (issue #14). Empty in a process without the matcher role. */
@@ -97,7 +105,11 @@ class ProfileFlows {
         }
         Session session = sessions.load(user.id());
         if (onboarded(user) && !session.state().onboarding()) {
-            profiles.find(user.id()).ifPresent(p -> api.sendMessage(chatId, Texts.alertsOn(p), null, cards.url(Card.ALL_SET)));
+            // Issue #183: /start doesn't switch paused alerts back on, so it mustn't say "Alerts are on".
+            boolean paused = user.status() == User.Status.PAUSED;
+            profiles.find(user.id()).ifPresent(p -> api.sendMessage(chatId,
+                    paused ? Texts.alertsPaused(p) : Texts.alertsOn(p), null,
+                    cards.url(paused ? Card.PREFS : Card.ALL_SET)));
             return;
         }
         if (!session.state().onboarding()) {
@@ -141,7 +153,7 @@ class ProfileFlows {
 
     // ----------------------------------------------------------------------------------------- buttons
 
-    /** Handles go:, b:, r:, l:, x:, i:, cv:, p:, s: and c: buttons. Returns a short toast for the tap, or null. */
+    /** Handles go:, b:, r:, l:, x:, i:, cv:, p:, px:, pi:, s: and c: buttons. Returns a short toast, or null. */
     String onCallback(User user, CallbackQuery cq) {
         String data = cq.data();
         long chatId = cq.message().chat().id();
@@ -158,6 +170,8 @@ class ProfileFlows {
             case "i" -> internshipsTapped(user, session, "y".equals(value), chatId, messageId);
             case "cv" -> skipResumeTapped(user, session, chatId, messageId);
             case "p" -> prefsTapped(user, value, chatId, messageId);
+            case "px" -> experienceChosen(user, value, chatId, messageId);
+            case "pi" -> internshipsChosen(user, "y".equals(value), chatId, messageId);
             case "s" -> profileChange(user, chatId, messageId, p -> profiles.setMinScore(user.id(), Integer.parseInt(value)));
             case "c" -> profileChange(user, chatId, messageId, p -> profiles.setDailyCap(user.id(), Integer.parseInt(value)));
             default -> STALE;
@@ -252,38 +266,30 @@ class ProfileFlows {
         return "Saved.";
     }
 
+    /**
+     * Setup's experience step ({@code x:}). Issue #183: only during that step. /prefs used to send the same data, so
+     * an old setup message's button, tapped days later, changed the saved experience; /prefs now sends {@code px:}.
+     */
     private String experienceTapped(User user, Session session, String code, long chatId, long messageId) {
         Optional<Labels.Experience> choice = Labels.experienceByCode(code);
-        if (choice.isEmpty()) {
+        if (choice.isEmpty() || session.state() != State.ONBOARDING_EXPERIENCE) {
             return STALE;
         }
         double years = choice.get().years();
-        if (session.state() == State.ONBOARDING_EXPERIENCE) {
-            moveTo(user, chatId, messageId, new Session(State.ONBOARDING_INTERNSHIPS, session.draft().withYears(years)));
-            return null;
-        }
-        String toast = profileChange(user, chatId, messageId, p -> profiles.saveAnswers(user.id(), p.roles(),
-                ProfileService.locations(p), years, p.includeInternships()));
-        if (!STALE.equals(toast)) {
-            sendRecentMatches(user);
-        }
-        return toast;
+        moveTo(user, chatId, messageId, new Session(State.ONBOARDING_INTERNSHIPS, session.draft().withYears(years)));
+        return null;
     }
 
+    /** Setup's internships step ({@code i:}), and only then, as for {@link #experienceTapped}. */
     private String internshipsTapped(User user, Session session, boolean include, long chatId, long messageId) {
-        if (session.state() == State.ONBOARDING_INTERNSHIPS) {
-            Draft d = session.draft().withInternships(include);
-            // Save the answers now, so the resume step has a profile to add skills to.
-            profiles.saveAnswers(user.id(), roles(d), locations(d), d.years() == null ? 0 : d.years(), include);
-            moveTo(user, chatId, messageId, new Session(State.ONBOARDING_RESUME, d));
-            return null;
+        if (session.state() != State.ONBOARDING_INTERNSHIPS) {
+            return STALE;
         }
-        String toast = profileChange(user, chatId, messageId, p -> profiles.saveAnswers(user.id(), p.roles(),
-                ProfileService.locations(p), p.yearsExperience(), include));
-        if (!STALE.equals(toast)) {
-            sendRecentMatches(user);
-        }
-        return toast;
+        Draft d = session.draft().withInternships(include);
+        // Save the answers now, so the resume step has a profile to add skills to.
+        profiles.saveAnswers(user.id(), roles(d), locations(d), d.years() == null ? 0 : d.years(), include);
+        moveTo(user, chatId, messageId, new Session(State.ONBOARDING_RESUME, d));
+        return null;
     }
 
     private String skipResumeTapped(User user, Session session, long chatId, long messageId) {
@@ -332,6 +338,36 @@ class ProfileFlows {
             }
         }
         return null;
+    }
+
+    /**
+     * /prefs → Experience ({@code px:}). A picker sent before issue #183 carries setup's {@code x:} instead; it now
+     * answers "out of date", since nothing tells it apart from an old setup message, and /prefs gives a new one.
+     */
+    private String experienceChosen(User user, String code, long chatId, long messageId) {
+        Optional<Labels.Experience> choice = Labels.experienceByCode(code);
+        if (choice.isEmpty()) {
+            return STALE;
+        }
+        double years = choice.get().years();
+        return matchingChange(user, chatId, messageId, p -> profiles.saveAnswers(user.id(), p.roles(),
+                ProfileService.locations(p), years, p.includeInternships()));
+    }
+
+    /** /prefs → Internships ({@code pi:}), as for {@link #experienceChosen}. */
+    private String internshipsChosen(User user, boolean include, long chatId, long messageId) {
+        return matchingChange(user, chatId, messageId, p -> profiles.saveAnswers(user.id(), p.roles(),
+                ProfileService.locations(p), p.yearsExperience(), include));
+    }
+
+    /** A change that can bring new matches: it's saved, then the recent ones go out. */
+    private String matchingChange(User user, long chatId, long messageId,
+            java.util.function.Function<Profile, Profile> change) {
+        String toast = profileChange(user, chatId, messageId, change);
+        if (!STALE.equals(toast)) {
+            sendRecentMatches(user);
+        }
+        return toast;
     }
 
     private String profileChange(User user, long chatId, long messageId, java.util.function.Function<Profile, Profile> change) {
