@@ -122,6 +122,32 @@ class RepositoriesIT {
         assertThat(postings.findById(sameJobNewId.id())).isEmpty();
     }
 
+    /**
+     * Issue #190: a repost is the same fingerprint on a job still open, or closed within the window, however long ago
+     * it was first seen. A job open for 45 days, closed and posted again under a new id is a repost.
+     */
+    @Test
+    void aFingerprintCountsAsSeenWhileItsJobIsOpenOrRecentlyClosed() {
+        Board board = newBoard();
+        Instant since = NOW.minus(java.time.Duration.ofDays(30));
+        String open = "hash-open-" + UUID.randomUUID();
+        String closedLately = "hash-closed-lately-" + UUID.randomUUID();
+        String closedLongAgo = "hash-closed-long-ago-" + UUID.randomUUID();
+        insertSeen(board, open, NOW.minus(java.time.Duration.ofDays(45)), null);
+        insertSeen(board, closedLately, NOW.minus(java.time.Duration.ofDays(60)), NOW.minus(java.time.Duration.ofDays(2)));
+        insertSeen(board, closedLongAgo, NOW.minus(java.time.Duration.ofDays(90)), NOW.minus(java.time.Duration.ofDays(40)));
+
+        assertThat(postings.findHashesSeenSince(List.of(open, closedLately, closedLongAgo, "hash-never"), since))
+                .containsExactlyInAnyOrder(open, closedLately);
+    }
+
+    private void insertSeen(Board board, String hash, Instant firstSeen, Instant closedAt) {
+        assertThat(postings.insertIfAbsent(new Posting(Ids.newId(), board.id(), board.source(), "ext-" + UUID.randomUUID(),
+                "https://boards.example.com/jobs/2", "Backend Engineer I", "ExampleCo", "Bengaluru, India", List.of(),
+                null, firstSeen, closedAt == null ? NOW : closedAt, 0, closedAt, hash, null, false, null, false)))
+                .isTrue();
+    }
+
     @Test
     void tagsRoundTripAndAnUpsertReplacesThem() {
         Posting posting = newPosting(newBoard());

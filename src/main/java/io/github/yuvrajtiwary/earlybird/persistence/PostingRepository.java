@@ -145,14 +145,18 @@ public class PostingRepository {
                 .list();
     }
 
-    /** Content hashes from this set seen on any posting since {@code since} (repost detection). */
+    /**
+     * Content hashes from this set on a posting still open, or open at some point since {@code since} (repost
+     * detection). Issue #190: "first seen since" missed the reposts that matter most: a job open for over a month,
+     * closed and posted again under a new id to bump it up the list, which went out as a new job.
+     */
     public Set<String> findHashesSeenSince(Collection<String> hashes, Instant since) {
         if (hashes.isEmpty()) {
             return Set.of();
         }
         return new HashSet<>(jdbc.sql("""
                         select distinct content_hash from postings
-                        where content_hash = any(:hashes) and first_seen_at >= :since
+                        where content_hash = any(:hashes) and (closed_at is null or closed_at >= :since)
                         """)
                 .param("hashes", Sql.textArray(hashes))
                 .param("since", Sql.ts(since))
