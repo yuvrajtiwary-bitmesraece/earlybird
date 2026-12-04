@@ -46,7 +46,9 @@ public class DailyCaps {
                 return count <= cap;
             }
         }
+        // The notifier claims an alert ("sending") before it asks, so the count already holds this one: at most cap
+        // (issue #188; "< cap" let one fewer through whenever Redis was away).
         var startOfDay = today.atStartOfDay(INDIA).toInstant();
-        return alerts.countInstantSentSince(userId, startOfDay) < cap;
+        return alerts.countInstantSentSince(userId, startOfDay) <= cap;
     }
 }
