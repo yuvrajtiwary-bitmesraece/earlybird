@@ -123,10 +123,27 @@ public class BoardChecker {
     }
 
     public BoardCheckResult check(Board board) {
-        BoardCheckResult result = doCheck(board);
+        BoardCheckResult result;
+        try {
+            result = doCheck(board);
+        } catch (RuntimeException e) {
+            result = crashed(board, e);
+        }
         meters.counter("earlybird.boards.checked",
                 "source", board.source().name().toLowerCase(Locale.ROOT), "result", result.outcome().tag()).increment();
         return result;
+    }
+
+    /**
+     * Issue #190: a check that throws (a bug, or a value the database refuses) counts as a failed check, so the board
+     * backs off and stops after {@value BoardRepository#DISABLE_AFTER_FAILURES} in a row like any other. It used to
+     * stay due, and crashed again with a stack trace on every tick, taking a check from the hourly budget each time.
+     */
+    private BoardCheckResult crashed(Board board, RuntimeException e) {
+        log.error("Board {} ({} {}) crashed the check", board.id(), board.source(), board.token(), e);
+        String error = "the check crashed: " + e.getClass().getSimpleName();
+        failed(board, boards.recordFailure(board.id(), clock.instant(), error), error);
+        return BoardCheckResult.failed(board, error);
     }
 
     private BoardCheckResult doCheck(Board board) {

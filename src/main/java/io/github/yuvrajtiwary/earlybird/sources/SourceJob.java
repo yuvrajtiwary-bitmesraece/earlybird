@@ -29,11 +29,19 @@ public record SourceJob(
 
     public SourceJob {
         Objects.requireNonNull(externalId, "externalId");
-        title = title == null ? "" : title.strip().replaceAll("\\s+", " ");
-        locationRaw = locationRaw == null || locationRaw.isBlank() ? null : locationRaw.strip();
+        // Issue #190: Postgres text can't hold U+0000, so one in any field failed the board's whole check.
+        externalId = noNul(externalId);
+        title = title == null ? "" : noNul(title).strip().replaceAll("\\s+", " ");
+        url = noNul(url);
+        locationRaw = locationRaw == null || noNul(locationRaw).isBlank() ? null : noNul(locationRaw).strip();
         departments = departments == null ? List.of()
-                : departments.stream().filter(d -> d != null && !d.isBlank()).map(String::strip).distinct().toList();
-        description = description == null ? null : HtmlText.truncate(description, MAX_DESCRIPTION);
+                : departments.stream().map(SourceJob::noNul).filter(d -> d != null && !d.isBlank()).map(String::strip)
+                        .distinct().toList();
+        description = description == null ? null : HtmlText.truncate(noNul(description), MAX_DESCRIPTION);
+    }
+
+    private static String noNul(String text) {
+        return text == null || text.indexOf('\0') < 0 ? text : text.replace("\0", "");
     }
 
     public SourceJob withDetails(String newDescription, List<String> newDepartments) {
