@@ -51,7 +51,8 @@ public class BoardChecker {
 
     private static final Logger log = LoggerFactory.getLogger(BoardChecker.class);
 
-    static final Duration REPOST_WINDOW = Duration.ofDays(30);
+    /** How long a job's fingerprint marks a new posting of it as a repost after the job closes. */
+    public static final Duration REPOST_WINDOW = Duration.ofDays(30);
     /** Recent jobs a baseline check describes, newest first (issue #112); the catch-up takes any others. */
     static final int BASELINE_DESCRIBE_CAP = 50;
     private static final long PUBLISH_TIMEOUT_SECONDS = 15;

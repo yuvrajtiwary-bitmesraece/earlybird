@@ -4,6 +4,7 @@ import io.github.yuvrajtiwary.earlybird.common.AdminAlerts;
 import io.github.yuvrajtiwary.earlybird.persistence.Board;
 import io.github.yuvrajtiwary.earlybird.persistence.BoardRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.MaintenanceRepository;
+import io.github.yuvrajtiwary.earlybird.poller.BoardChecker;
 import io.github.yuvrajtiwary.earlybird.poller.CatchUp;
 import io.github.yuvrajtiwary.earlybird.sources.BoardValidator;
 import io.github.yuvrajtiwary.earlybird.sources.JobSources;
@@ -39,7 +40,11 @@ public class MaintenanceService {
     static final Duration UNTAGGED_DESCRIPTIONS = Duration.ofDays(7);
     static final long WARN_BYTES = 400L * 1024 * 1024;
     static final long SHRINK_BYTES = 450L * 1024 * 1024;
-    static final Duration CLOSED_POSTINGS_WHEN_FULL = Duration.ofDays(14);
+    /**
+     * Issue #193: no shorter than the repost window, or a job closed and posted again within it would be alerted as new.
+     * It was 14 days.
+     */
+    static final Duration CLOSED_POSTINGS_WHEN_FULL = BoardChecker.REPOST_WINDOW;
 
     /** @param caughtUp older open India jobs given a description for tagging (issue #14) */
     public record Result(int closedPostings, int staleDescriptions, int alerts, int processedEvents,
