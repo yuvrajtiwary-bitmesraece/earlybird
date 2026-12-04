@@ -360,6 +360,11 @@ final class Texts {
         return "Lots of resumes are being read right now. Please send yours again in a minute.";
     }
 
+    /** Reading a resume failed in a way we didn't foresee (issue #183): a bug or the database, not the file. */
+    static String resumeFailed() {
+        return "I couldn't read your resume just now. Please send it again in a minute.";
+    }
+
     /** This person has sent several new resumes today (issue #131); {@code wait} until the next can be read. */
     static String resumeLimit(Duration wait) {
         long hours = Math.max(1, (wait.toMinutes() + 59) / 60);

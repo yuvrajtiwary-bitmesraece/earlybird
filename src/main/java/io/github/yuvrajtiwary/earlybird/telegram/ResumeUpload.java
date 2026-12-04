@@ -120,13 +120,43 @@ class ResumeUpload {
         // One message: this notice becomes the result, or the problem (issue #45).
         Message reading = api.sendMessage(chatId, "📄 Reading your resume…", null);
 
+        boolean read;
+        try {
+            read = readInto(user, session, doc, chatId, reading);
+        } catch (TelegramException e) {
+            throw e; // the reply itself failed; Bot.handle notices a user who blocked the bot
+        } catch (RuntimeException e) {
+            // Issue #183: anything unexpected (the database, a parser bug) still gets an answer, or the notice stays
+            // "Reading…" for good. The class only: a message could quote the resume or the skills.
+            log.warn("Resume from user {} failed: {}", user.id(), e.getClass().getName());
+            reply(chatId, reading, Texts.resumeFailed(), null);
+            return; // stay in this step: they can send it again or skip
+        }
+        if (!read) {
+            return; // stay in this step: they can send another file or skip
+        }
+
+        if (session.state() == State.ONBOARDING_RESUME) {
+            flows.finish(user, chatId, session); // sends recent matches too
+        } else {
+            sessions.save(user.id(), Session.idle());
+            flows.sendRecentMatches(user); // new skills can mean new matches
+        }
+    }
+
+    /**
+     * Downloads and reads the resume and turns the {@code reading} notice into the result.
+     *
+     * @return true if it was read, or is the one already read; false if the notice now says why not
+     */
+    private boolean readInto(User user, Session session, Document doc, long chatId, Message reading) {
         byte[] bytes;
         try {
             bytes = api.downloadFile(api.getFile(doc.fileId()).filePath(), MAX_BYTES);
         } catch (TelegramException e) {
             log.warn("Resume download failed for user {}: {}", user.id(), e.getMessage());
             reply(chatId, reading, "I couldn't download that file from Telegram. Please send it again.", null);
-            return;
+            return false;
         }
         String sha256 = sha256(bytes);
         Profile profile = profiles.find(user.id()).orElseThrow();
@@ -141,7 +171,7 @@ class ResumeUpload {
             if (refusal != null) {
                 log.info("Resume from user {} not read: over the resume limit", user.id());
                 reply(chatId, reading, refusal, null);
-                return; // stay in this step: they can skip, or send it again later
+                return false; // they can skip, or send it again later
             }
             ResumeFacts facts;
             try {
@@ -149,19 +179,13 @@ class ResumeUpload {
             } catch (ResumeException e) {
                 log.info("Resume not read for user {}: {}", user.id(), e.reason());
                 reply(chatId, reading, Texts.resumeProblem(e.reason()), null);
-                return; // stay in this step: they can send another file or skip
+                return false;
             }
             profiles.applyResume(user.id(), facts, sha256);
             log.info("Resume read for user {}: {} skills", user.id(), facts.skills().size());
             reply(chatId, reading, Texts.resumeRead(facts, profile.yearsExperience()), card);
         }
-
-        if (session.state() == State.ONBOARDING_RESUME) {
-            flows.finish(user, chatId, session); // sends recent matches too
-        } else {
-            sessions.save(user.id(), Session.idle());
-            flows.sendRecentMatches(user); // new skills can mean new matches
-        }
+        return true;
     }
 
     /**

@@ -114,10 +114,11 @@ public class ResumeAnalyzer {
             if (e.getCause() instanceof InvalidPasswordException) {
                 throw new ResumeException(ResumeException.Reason.PASSWORD_PROTECTED, "PDF is password-protected");
             }
-            if (e.getCause() instanceof IOException) {
-                throw new ResumeException(ResumeException.Reason.NOT_A_PDF, "not a readable PDF");
-            }
-            throw new IllegalStateException(e.getCause());
+            // Issue #183: a malformed file can make PDFBox throw more than IOException (a ClassCastException, or a
+            // StackOverflowError on deep nesting). Rethrown, it skipped the bot's reply, and "Reading your resume…"
+            // stayed on screen with nothing after it.
+            throw new ResumeException(ResumeException.Reason.NOT_A_PDF,
+                    "not a readable PDF (" + e.getCause().getClass().getSimpleName() + ")");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ResumeException(ResumeException.Reason.TOO_SLOW, "interrupted");

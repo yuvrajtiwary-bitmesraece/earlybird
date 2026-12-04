@@ -67,6 +67,23 @@ class ResumeAnalyzerTest {
         assertReason(TestPdfs.withLines(TestPdfs.FAKE_RESUME), Reason.AI_BUDGET_USED_UP);
     }
 
+    /** Issue #183: whatever PDFBox throws on a malformed file reads as "not a readable PDF", so the bot can answer. */
+    @Test
+    void anyOtherParserFailureIsNotAReadablePdf() {
+        ResumeAnalyzer castFails = new ResumeAnalyzer(parser, pdf -> {
+            throw new ClassCastException("COSInteger cannot be cast to COSDictionary");
+        }, Duration.ofSeconds(5));
+        ResumeAnalyzer nestedTooDeep = new ResumeAnalyzer(parser, pdf -> {
+            throw new StackOverflowError();
+        }, Duration.ofSeconds(5));
+
+        for (ResumeAnalyzer broken : List.of(castFails, nestedTooDeep)) {
+            assertThatThrownBy(() -> broken.analyze(new byte[1])).isInstanceOfSatisfying(ResumeException.class,
+                    e -> assertThat(e.reason()).isEqualTo(Reason.NOT_A_PDF));
+        }
+        assertThat(parser.sent.get()).as("nothing went to Gemini").isNull();
+    }
+
     private void assertReason(byte[] pdf, Reason reason) {
         assertThatThrownBy(() -> analyzer.analyze(pdf))
                 .isInstanceOfSatisfying(ResumeException.class, e -> assertThat(e.reason()).isEqualTo(reason));
