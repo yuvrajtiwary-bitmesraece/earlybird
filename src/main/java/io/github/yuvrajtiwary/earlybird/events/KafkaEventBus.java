@@ -131,8 +131,10 @@ public final class KafkaEventBus implements EventBus, SmartLifecycle {
         properties.setShutdownTimeout(SHUTDOWN_TIMEOUT.toMillis());
         properties.setMessageListener((MessageListener<String, byte[]>) record -> dispatch(topics, record));
 
+        var backOff = new FailureBackOff(retryBackoff);
         var errors = new DefaultErrorHandler(new DeadLetterRecoverer(template, json, Topic.DLQ.topicName(topicPrefix),
-                consumerGroup, clock, meters), new RetryBackOff(retryBackoff));
+                consumerGroup, clock, meters), backOff.usual());
+        errors.setBackOffFunction((record, failure) -> backOff.forFailure(failure)); // a database outage is waited out
         errors.addNotRetryableExceptions(DeadLetterException.class);
 
         var container = new KafkaMessageListenerContainer<>(consumers, properties);
