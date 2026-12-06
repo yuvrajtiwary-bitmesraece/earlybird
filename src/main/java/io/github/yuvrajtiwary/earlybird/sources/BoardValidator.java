@@ -69,6 +69,11 @@ public final class BoardValidator {
             long millis = (System.nanoTime() - start) / 1_000_000;
             Status status = e.kind() == Kind.NOT_FOUND ? Status.NOT_FOUND : Status.ERROR;
             return new Report(board, status, 0, 0, millis, e.getMessage());
+        } catch (RuntimeException e) {
+            // Issue #207: a source that throws (a parser bug) is that board's error, not the whole validation's: the
+            // nightly maintenance re-validates every disabled board, and one such board used to abort it.
+            long millis = (System.nanoTime() - start) / 1_000_000;
+            return new Report(board, Status.ERROR, 0, 0, millis, "the check crashed: " + e.getClass().getSimpleName());
         }
     }
 

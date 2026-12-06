@@ -38,12 +38,24 @@ public final class RedisLock implements DistributedLock {
         String token = UUID.randomUUID().toString();
         Optional<Boolean> taken = guard.call(1, () -> redis.opsForValue().setIfAbsent(key, token, ttl));
         if (taken.isEmpty()) {
-            return fallback.tryAcquire(name, ttl); // Redis is down: the database decides
+            // Redis is down: the database decides. The SET may still have landed (a reply that timed out, issue
+            // #207), so releasing also deletes our token from Redis; that does nothing if it never got there.
+            return fallback.tryAcquire(name, ttl).map(held -> () -> {
+                try {
+                    held.close();
+                } finally {
+                    release(key, token);
+                }
+            });
         }
         if (!taken.get()) {
             return Optional.empty();
         }
         // If Redis is down at release time, the lease simply expires.
-        return Optional.of(() -> guard.call(1, () -> redis.execute(RELEASE, List.of(key), token)));
+        return Optional.of(() -> release(key, token));
+    }
+
+    private void release(String key, String token) {
+        guard.call(1, () -> redis.execute(RELEASE, List.of(key), token));
     }
 }

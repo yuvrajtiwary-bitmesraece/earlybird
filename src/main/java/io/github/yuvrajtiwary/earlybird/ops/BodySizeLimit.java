@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import org.springframework.core.Ordered;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
@@ -22,9 +23,18 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * <p>A declared length over the limit gets 413 at once; a body without one (chunked) is cut off at the limit, and
  * reading past it fails.
  */
-class BodySizeLimit extends OncePerRequestFilter {
+class BodySizeLimit extends OncePerRequestFilter implements Ordered {
 
     static final long MAX_BYTES = 1_000_000;
+
+    /**
+     * First of all filters (issue #207): without an order it ran last, after filters that may read the body. Spring's
+     * character-encoding filter, also at this order, doesn't read it.
+     */
+    @Override
+    public int getOrder() {
+        return Ordered.HIGHEST_PRECEDENCE;
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
