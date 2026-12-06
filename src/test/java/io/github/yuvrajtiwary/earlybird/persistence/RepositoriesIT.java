@@ -201,6 +201,33 @@ class RepositoriesIT {
         }
     }
 
+    /**
+     * Issue #203: only queued instant alerts are claimed; a claim can be given back; and an instant alert left
+     * 'sending' by a dead process goes back to 'queued' once its claim is old, while a recent claim is left alone.
+     */
+    @Test
+    void claimsAreInstantOnlyCanBeGivenBackAndStuckOnesAreRequeued() {
+        User user = newUser();
+        Alert instant = alert(user, newPosting(newBoard()), Alert.Mode.INSTANT);
+        Alert digest = alert(user, newPosting(newBoard()), Alert.Mode.DIGEST);
+        Alert recent = alert(user, newPosting(newBoard()), Alert.Mode.INSTANT);
+        alerts.insertIfAbsent(instant);
+        alerts.insertIfAbsent(digest);
+        alerts.insertIfAbsent(recent);
+
+        assertThat(alerts.claimForSending(digest.id(), NOW)).isFalse();
+        assertThat(alerts.claimForSending(instant.id(), NOW)).isTrue();
+        assertThat(alerts.claimForSending(instant.id(), NOW)).as("claimed once").isFalse();
+        alerts.releaseClaim(instant.id());
+        assertThat(alerts.findById(instant.id()).orElseThrow().status()).isEqualTo(Alert.Status.QUEUED);
+
+        assertThat(alerts.claimForSending(instant.id(), NOW.minus(Duration.ofMinutes(30)))).isTrue();
+        assertThat(alerts.claimForSending(recent.id(), NOW.minus(Duration.ofMinutes(1)))).isTrue();
+        assertThat(alerts.requeueStuckSending(NOW.minus(Duration.ofMinutes(10)))).isGreaterThanOrEqualTo(1);
+        assertThat(alerts.findById(instant.id()).orElseThrow().status()).isEqualTo(Alert.Status.QUEUED);
+        assertThat(alerts.findById(recent.id()).orElseThrow().status()).isEqualTo(Alert.Status.SENDING);
+    }
+
     @Test
     void theDatabaseRejectsASecondAlertForTheSameUserAndPosting() {
         User user = newUser();
