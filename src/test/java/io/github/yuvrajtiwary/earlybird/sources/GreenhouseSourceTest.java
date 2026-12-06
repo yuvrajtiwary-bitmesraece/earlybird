@@ -127,8 +127,43 @@ class GreenhouseSourceTest {
 
         assertThat(described.get(0).description()).isNotBlank();
         assertThat(described.get(1).description()).isNotBlank();
-        assertThat(described.get(2).description()).isNull(); // not in the list any more
-        wm.verify(0, getRequestedFor(urlPathMatching("/v1/boards/groww/jobs/.*")));
+        assertThat(described.get(2).description()).isNull(); // in neither the content list nor its detail call
+        wm.verify(0, getRequestedFor(urlPathEqualTo("/v1/boards/groww/jobs/4970739101")));
+        wm.verify(0, getRequestedFor(urlPathEqualTo("/v1/boards/groww/jobs/4979964101")));
+    }
+
+    /** Issue #211: a new job the content list hasn't caught up with is described by its own detail call. */
+    @Test
+    void aJobMissingFromTheContentListGetsADetailCall() {
+        wm.stubFor(get(urlPathEqualTo("/v1/boards/groww/jobs"))
+                .withQueryParam("content", equalTo("true"))
+                .willReturn(okJson(Fixtures.read("greenhouse/groww-jobs-content.json"))));
+        wm.stubFor(get(urlPathEqualTo("/v1/boards/groww/jobs/8394096"))
+                .willReturn(okJson(Fixtures.read("greenhouse/hackerrank-job-detail.json"))));
+        List<SourceJob> fresh = new ArrayList<>();
+        for (String id : List.of("4970739101", "4979964101", "1", "2", "3", "8394096")) { // > DETAIL_CALLS_LIMIT
+            fresh.add(new SourceJob(id, "t", "https://x", null, List.of(), null, null));
+        }
+
+        List<SourceJob> described = source.describe("groww", fresh);
+
+        assertThat(described.getLast().description()).startsWith("About the team");
+        assertThat(described.getLast().departments()).containsExactly("Go To Market");
+    }
+
+    /** A content list far behind can't turn one check into dozens of calls: the rest wait for the catch-up. */
+    @Test
+    void detailCallsForJobsMissingFromTheContentListAreCapped() {
+        wm.stubFor(get(urlPathEqualTo("/v1/boards/groww/jobs"))
+                .withQueryParam("content", equalTo("true"))
+                .willReturn(okJson(Fixtures.read("greenhouse/groww-jobs-content.json"))));
+        List<SourceJob> fresh = new ArrayList<>();
+        for (int id = 1; id <= 20; id++) {
+            fresh.add(new SourceJob(String.valueOf(id), "t", "https://x", null, List.of(), null, null));
+        }
+
+        assertThat(source.describe("groww", fresh)).hasSize(20);
+        wm.verify(GreenhouseSource.DETAIL_CALLS_LIMIT, getRequestedFor(urlPathMatching("/v1/boards/groww/jobs/.+")));
     }
 
     @Test
