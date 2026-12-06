@@ -34,8 +34,8 @@ public final class BoardValidator {
     }
 
     /**
-     * Remote / worldwide as a whole word. India and cities come from {@link CatchUp#isIndian} so the validator
-     * matches production (issue #171) and no longer treats the English word "in" or Indiana's "IN" as India.
+     * Remote, anywhere or worldwide, as a whole word. India and its cities come from {@link CatchUp#isIndian},
+     * so the validator counts what production counts (issue #171): not the word "in", nor Indiana's "IN".
      */
     private static final Pattern REMOTE_OR_WORLDWIDE = Pattern.compile(
             "(?<![a-z])(remote|anywhere|worldwide)(?![a-z])", Pattern.CASE_INSENSITIVE);
