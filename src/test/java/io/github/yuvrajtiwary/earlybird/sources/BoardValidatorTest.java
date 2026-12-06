@@ -42,11 +42,27 @@ class BoardValidatorTest {
                 new SeedBoard(Source.LEVER, "gone", null, "Gone"),
                 new SeedBoard(Source.GREENHOUSE, "broken", null, "Broken")));
 
-        assertThat(reports).extracting(Report::status)
+        assertThat(reports).as(reports.toString()).extracting(Report::status)
                 .containsExactly(Status.OK, Status.EMPTY, Status.NOT_FOUND, Status.ERROR);
         assertThat(reports.get(0).jobs()).isEqualTo(3);
         assertThat(reports.get(0).indiaOrRemoteJobs()).isEqualTo(3); // all three are in Bengaluru
         assertThat(reports).extracting(Report::validToken).containsExactly(true, true, false, false);
+    }
+
+    /** Issue #207: a source that throws is that board's error; it used to abort the whole validation. */
+    @Test
+    void aCheckThatCrashesIsThatBoardsError() {
+        JobSources sources = org.mockito.Mockito.mock(JobSources.class);
+        JobSource crashing = org.mockito.Mockito.mock(JobSource.class);
+        org.mockito.Mockito.when(sources.get(Source.WORKDAY)).thenReturn(crashing);
+        org.mockito.Mockito.when(crashing.fetch(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.anyBoolean())).thenThrow(new IllegalStateException("parser bug"));
+
+        List<Report> reports = new BoardValidator(sources).validate(List.of(
+                new SeedBoard(Source.WORKDAY, "acme.wd1.Careers", null, "Acme")));
+
+        assertThat(reports).extracting(Report::status).containsExactly(Status.ERROR);
+        assertThat(reports.get(0).message()).contains("IllegalStateException");
     }
 
     /** Issue #165: agilon health's Workday places ("India_Gurgaon") were counted as neither India nor remote. */

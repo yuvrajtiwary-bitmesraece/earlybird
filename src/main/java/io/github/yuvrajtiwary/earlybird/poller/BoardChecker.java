@@ -177,8 +177,14 @@ public class BoardChecker {
             return BoardCheckResult.failed(board, e.getMessage());
         }
         if (fetched instanceof FetchResult.NotModified) {
-            boards.recordNotModified(board.id(), now);
-            return BoardCheckResult.notModified(board);
+            // Issue #201: the unchanged list still leaves out the jobs it left out last time; count that miss too.
+            List<UUID> closed = transaction.execute(status -> {
+                List<UUID> c = postings.markStillMissing(board.id(), now, BoardDiffer.CLOSE_AFTER_MISSES);
+                boards.recordNotModified(board.id(), now);
+                return c;
+            });
+            publishClosed(closed, now);
+            return BoardCheckResult.notModified(board, closed.size());
         }
         var listed = (FetchResult.Jobs) fetched;
         List<SourceJob> jobs = BoardDiffer.dedupe(listed.jobs());

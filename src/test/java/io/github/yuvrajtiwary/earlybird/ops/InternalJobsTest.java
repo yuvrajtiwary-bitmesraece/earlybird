@@ -68,7 +68,7 @@ class InternalJobsTest {
         assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
         assertThat(jobs.start(InternalJobs.Job.TICK)).as("while it runs").isEqualTo(InternalJobs.Start.SKIPPED);
 
-        jobs.destroy(); // the app shuts down mid-tick
+        jobs.stop(); // the app shuts down mid-tick (issue #207: the lifecycle stop, while Redis is still up)
 
         assertThat(lock.owners).doesNotContainKey("tick");
         assertThat(lock.releases).hasValue(1);
@@ -78,6 +78,19 @@ class InternalJobsTest {
         assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
         Thread.sleep(100);
         assertThat(lock.releases).hasValue(1);
+    }
+
+    /**
+     * Issue #207: the locks are released after the web server stops taking requests and before Lettuce's connection
+     * factory (phase 0) stops; released in destroy(), Redis was already gone and the lock stayed for its lease.
+     */
+    @Test
+    void locksAreReleasedBetweenTheWebServerStoppingAndRedisStopping() {
+        assertThat(InternalJobs.PHASE).isGreaterThan(0)
+                .isLessThan(org.springframework.context.SmartLifecycle.DEFAULT_PHASE - 2048);
+        InternalJobs jobs = new InternalJobs(new FakeLock(), provider(null), provider(null), provider(null));
+        assertThat(jobs.getPhase()).isEqualTo(InternalJobs.PHASE);
+        assertThat(jobs.isAutoStartup()).isTrue();
     }
 
     @Test

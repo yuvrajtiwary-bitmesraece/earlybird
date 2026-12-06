@@ -35,6 +35,12 @@ spring:
         enabled: false
   lifecycle:
     timeout-per-shutdown-phase: 20s
+  mvc:
+    # Issue #207: this filter reads whole PUT/PATCH/DELETE form bodies into memory, with no limit, before any of our
+    # filters run; one big chunked body could exhaust the heap. No endpoint takes such a request.
+    formcontent:
+      filter:
+        enabled: false
 
 server:
   port: ${PORT:8080}

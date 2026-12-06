@@ -154,6 +154,23 @@ class AdminCommandsTest {
         assertThat(textSent()).isEqualTo("A tick is already running.");
     }
 
+    /** Issue #207: if the "started" message fails, the tick never runs, so its lock is released at once. */
+    @Test
+    void aTickThatCannotSayItStartedGivesBackTheLock() {
+        TickService ticks = mock(TickService.class);
+        when(rateLimiter.tryAcquire(eq("admin:tick"), any(Bandwidth.class))).thenReturn(Duration.ZERO);
+        DistributedLock.Handle handle = mock(DistributedLock.Handle.class);
+        when(lock.tryAcquire(any(), any())).thenReturn(Optional.of(handle));
+        when(api.sendMessage(eq(42L), org.mockito.ArgumentMatchers.anyString(), isNull()))
+                .thenThrow(new io.github.yuvrajtiwary.earlybird.telegram.api.TelegramException(502, "Bad Gateway", null));
+        AdminCommands commands = commands(null, ticks, null, null);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> commands.tick(42))
+                .isInstanceOf(io.github.yuvrajtiwary.earlybird.telegram.api.TelegramException.class);
+        verify(handle).close();
+        verify(ticks, org.mockito.Mockito.never()).runTick();
+    }
+
     @Test
     void showsResidentMegabytesAndHoursAfterRedis() {
         Gauge.builder("process.memory.rss", () -> 242.0 * 1024 * 1024).register(registry);

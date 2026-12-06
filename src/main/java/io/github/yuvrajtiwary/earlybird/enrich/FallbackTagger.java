@@ -100,6 +100,15 @@ public class FallbackTagger {
     private static final Pattern FRESHER_TO_YEARS = Pattern.compile(
             "(?<![a-z])freshers?\\s*(?:-|–|to)\\s*(\\d{1,2}(?:\\.\\d)?)\\s*\\+?\\s*(?:years|yrs|year)",
             Pattern.CASE_INSENSITIVE);
+    /**
+     * Issue #205: "up to 2 years", "less than 2 years", "max 2 years" or "2 years or less" is a ceiling, not a floor:
+     * 0 to 2 years. Read just before or just after a single number of years.
+     */
+    private static final Pattern UPPER_BOUND_BEFORE = Pattern.compile(
+            "(?i)(?:up\\s*to|upto|less\\s+than|under|below|max(?:imum)?(?:\\s+of)?|at\\s+most|not\\s+more\\s+than"
+                    + "|no\\s+more\\s+than)\\s*:?\\s*$");
+    private static final Pattern UPPER_BOUND_AFTER = Pattern.compile(
+            "(?i)^\\s*(?:of\\s+\\w+\\s+)?(?:or\\s+(?:less|below|fewer)|max(?:imum)?\\b)");
     private static final Pattern FRESHER_TEXT = words("fresher|freshers|recent graduate|new grad|entry level|0-1 years?|0-2 years?|0 to 2 years");
 
     private static final Map<String, String> COUNTRIES = Map.ofEntries(
@@ -179,9 +188,19 @@ public class FallbackTagger {
                     cappedYears(fromMonths.group(2)));
         }
         if (y) {
-            return new Years(cappedYears(inYears.group(1)), inYears.group(2) == null ? null : cappedYears(inYears.group(2)));
+            Double n = cappedYears(inYears.group(1));
+            if (inYears.group(2) == null && isUpperBound(text, inYears.start(), inYears.end())) {
+                return new Years(0.0, n);
+            }
+            return new Years(n, inYears.group(2) == null ? null : cappedYears(inYears.group(2)));
         }
         return new Years(null, null);
+    }
+
+    private static boolean isUpperBound(String text, int start, int end) {
+        String before = text.substring(Math.max(0, start - 30), start);
+        String after = text.substring(end, Math.min(text.length(), end + 30));
+        return UPPER_BOUND_BEFORE.matcher(before).find() || UPPER_BOUND_AFTER.matcher(after).find();
     }
 
     private static Double cappedYears(String number) {
