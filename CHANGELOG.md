@@ -138,6 +138,15 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- Operations hardening ([#207](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/207)):
+  - The request-body limit runs before anything reads the body, so an oversized PUT, PATCH or DELETE form body
+    is refused instead of read whole.
+  - Job locks are given back while Redis is still up at shutdown. Before, they were held until their lease ran
+    out, and the next process waited for it.
+  - A failed /admin_tick, or a Redis lock call whose reply timed out, no longer keeps the tick lock for its full
+    lease.
+  - Each nightly maintenance step runs even if an earlier one fails.
+  - A board whose check crashes is reported as that board's error by the validator, and the run goes on.
 - Jobs of a board that stopped being checked (removed by the company, or failing for a day) close, so they leave
   /live and /jobs and their queued alerts are cancelled. They stayed open for good: 129 jobs on 3 boards on
   2026-12-04. If the board answers again, the jobs it still lists reopen
