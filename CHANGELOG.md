@@ -138,6 +138,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- A database outage of more than about half a minute no longer loses events. Each event that failed meanwhile
+  went to the dead-letter topic after 36 s of retries, and a new job's event going there meant nobody got its
+  alert. A failure caused by the database being away now keeps retrying every 30 s for up to 30 minutes
+  ([#209](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/209)).
 - Jobs of a board that stopped being checked (removed by the company, or failing for a day) close, so they leave
   /live and /jobs and their queued alerts are cancelled. They stayed open for good: 129 jobs on 3 boards on
   2026-12-04. If the board answers again, the jobs it still lists reopen
