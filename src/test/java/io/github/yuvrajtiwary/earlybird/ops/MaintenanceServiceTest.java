@@ -66,4 +66,20 @@ class MaintenanceServiceTest {
         verify(repository).deleteClosedPostings(NOW.minus(MaintenanceService.CLOSED_POSTINGS_WHEN_FULL));
         verify(admin).notifyOncePerDay(eq("database-size"), contains("430 MB"));
     }
+
+    /** Issue #207: a step that fails doesn't skip the rest, the size warning included. */
+    @Test
+    void aFailingStepDoesNotSkipTheRest() {
+        when(repository.databaseBytes()).thenReturn(420 * MB);
+        when(repository.deleteAlerts(org.mockito.ArgumentMatchers.any()))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("timeout"));
+        when(repository.deleteTicks(org.mockito.ArgumentMatchers.any())).thenReturn(7);
+
+        MaintenanceService.Result result = maintenance().run();
+
+        org.assertj.core.api.Assertions.assertThat(result.alerts()).isZero();
+        org.assertj.core.api.Assertions.assertThat(result.ticks()).isEqualTo(7);
+        verify(boards).findDisabled();
+        verify(admin).notifyOncePerDay(eq("database-size"), contains("420 MB"));
+    }
 }

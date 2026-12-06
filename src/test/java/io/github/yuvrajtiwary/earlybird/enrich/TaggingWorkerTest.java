@@ -133,6 +133,20 @@ class TaggingWorkerTest {
         verify(gemini).tag(List.of(fresh));
     }
 
+    /** Issue #205: a claim of several calls stops at the reserve, not only when it would start below it. */
+    @Test
+    void aClaimOfSeveralCallsStopsAtTheResumesReserve() {
+        List<Posting> claimed = IntStream.range(0, TaggingWorker.BATCH * 3)
+                .mapToObj(i -> posting("Backend Engineer", "Pune", NOW)).toList();
+        when(budget.remainingToday()).thenReturn(TaggingWorker.RESUME_RESERVE + 1, TaggingWorker.RESUME_RESERVE);
+
+        worker.tagBatch(claimed);
+
+        verify(gemini, times(1)).tag(anyList()); // the first call only; the reserve is reached before the second
+        assertThat(meters.counter("earlybird.gemini.skipped", "reason", "resumes").count())
+                .isEqualTo(TaggingWorker.BATCH * 2);
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void askedPostingsGoInFullCallsOfFifteen() {
