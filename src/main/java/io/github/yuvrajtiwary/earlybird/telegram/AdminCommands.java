@@ -132,7 +132,12 @@ class AdminCommands {
             api.sendMessage(chatId, "A tick is already running.", null);
             return;
         }
-        api.sendMessage(chatId, "⏱ Tick started…", null);
+        try {
+            api.sendMessage(chatId, "⏱ Tick started…", null);
+        } catch (RuntimeException e) {
+            handle.get().close(); // issue #207: the tick won't run, so it mustn't keep the lock for its lease
+            throw e;
+        }
         Thread.ofVirtual().name("admin-tick").start(() -> {
             try (var held = handle.get()) {
                 TickService.TickSummary s = tickService.runTick();
