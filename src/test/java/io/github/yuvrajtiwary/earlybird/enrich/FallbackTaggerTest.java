@@ -161,6 +161,14 @@ class FallbackTaggerTest {
         // Issue #186: a range from none.
         "Fresher to 2 years | 0.0 | 2.0",
         "Freshers - 3 yrs | 0.0 | 3.0",
+        // Issue #205: a ceiling is 0 to N, not N or more.
+        "Experience: Up to 2 years in Java | 0.0 | 2.0",
+        "Upto 3 yrs of experience | 0.0 | 3.0",
+        "Less than 2 years of experience | 0.0 | 2.0",
+        "2 years of experience or less | 0.0 | 2.0",
+        "Experience: max 4 years | 0.0 | 4.0",
+        "Maximum of 1 year in testing | 0.0 | 1.0",
+        "At least 2 years, ideally with Kafka | 2.0 | -",
     })
     void yearsOfExperience(String text, Double min, Double max) {
         assertThat(FallbackTagger.years(text)).isEqualTo(new FallbackTagger.Years(min, max));
@@ -185,6 +193,15 @@ class FallbackTaggerTest {
         assertThat(tag("Backend Developer", "Pune", "A 2 years bond applies.").minYears()).isNull();
         assertThat(tag("Backend Developer", "Pune", "Freshers to 2 years of experience.").fresherFriendly()).isTrue();
         assertThat(tag("Backend Developer (3+ years)", "Pune", "Founded 25 years ago.").minYears()).isEqualTo(3.0);
+    }
+
+    /** Issue #205: "up to 2 years" is open to freshers. It was read as "2 or more" and never reached them. */
+    @Test
+    void upToTwoYearsReachesFreshers() {
+        PostingTags t = tag("Backend Developer", "Pune", "Experience: Up to 2 years in Java/Spring Boot.");
+        assertThat(t.minYears()).isZero();
+        assertThat(t.maxYears()).isEqualTo(2.0);
+        assertThat(t.fresherFriendly()).isTrue();
     }
 
     /** Issue #186: a lone "contract" is as often "API contracts" or "a permanent contract". */
