@@ -138,6 +138,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- A job a company takes down closes on the next check, as it should, instead of staying in /live and /jobs until
+  something else on the board changes. A board that empties closes its jobs too; they used to stay open for good
+  ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
+- Zoho Recruit jobs that give no description, experience or job type are tagged from their title and reach
+  matching users, instead of being stored and never announced
+  ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
 - Jobs of a board that stopped being checked (removed by the company, or failing for a day) close, so they leave
   /live and /jobs and their queued alerts are cancelled. They stayed open for good: 129 jobs on 3 boards on
   2026-12-04. If the board answers again, the jobs it still lists reopen
