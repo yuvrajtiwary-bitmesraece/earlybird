@@ -155,6 +155,27 @@ class JobTaggerTest {
         });
     }
 
+    /**
+     * Issue #205: for "up to 2 years" the model can answer only a maximum. That's 0 to 2 years, not the text's reading
+     * ("2 or more"), which kept the job from freshers.
+     */
+    @Test
+    void aMaximumWithoutAMinimumIsZeroToTheMaximum() {
+        Posting upTo = posting("Associate Backend Engineer", "Experience: Up to 2 years in Java and Spring Boot.");
+        wm.stubFor(post(urlPathMatching(".*generateContent")).willReturn(okJson(geminiReturns("""
+                {"postings": [
+                  {"id": "p1", "role_category": "backend", "seniority": "junior", "min_years": null, "max_years": 2,
+                   "fresher_friendly": true, "employment_type": "full_time", "work_mode": "onsite", "remote_scope": "unknown",
+                   "cities": [], "countries": [], "skills": [], "summary": "Builds APIs."}
+                ]}"""))));
+
+        assertThat(tagger.tag(List.of(upTo)).get(upTo.id())).satisfies(t -> {
+            assertThat(t.minYears()).isZero();
+            assertThat(t.maxYears()).isEqualTo(2.0);
+            assertThat(t.fresherFriendly()).isTrue();
+        });
+    }
+
     @Test
     void sendsShortIdsTrimmedDescriptionsAndTheVocabulary() {
         wm.stubFor(post(urlPathMatching(".*generateContent")).willReturn(okJson(geminiReturns("{\"postings\": []}"))));

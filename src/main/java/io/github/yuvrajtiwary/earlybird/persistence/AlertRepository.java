@@ -117,9 +117,34 @@ public class AlertRepository {
      * {@code queued → sending}, only if it is still queued. Two deliveries of the same AlertRequested can't
      * both send: the second finds nothing to claim.
      */
-    public boolean claimForSending(UUID id) {
-        return jdbc.sql("update alerts set status = 'sending' where id = :id and status = 'queued'")
-                .param("id", id).update() == 1;
+    /**
+     * Claims a queued instant alert for sending. Only instant ones (issue #203): an alert moved to the digest is
+     * queued again, and a redelivered event must not send it at once, past the daily cap.
+     */
+    public boolean claimForSending(UUID id, Instant now) {
+        return jdbc.sql("""
+                        update alerts set status = 'sending', claimed_at = :now
+                        where id = :id and status = 'queued' and mode = 'instant'
+                        """)
+                .param("id", id).param("now", Sql.ts(now)).update() == 1;
+    }
+
+    /** Gives a claim back ('sending' to 'queued'), so a retry or the outbox relay sends the alert later (#203). */
+    public void releaseClaim(UUID id) {
+        jdbc.sql("update alerts set status = 'queued', claimed_at = null where id = :id and status = 'sending'")
+                .param("id", id).update();
+    }
+
+    /**
+     * Instant alerts claimed before {@code claimedBefore} and still 'sending': the process sending them died. They go
+     * back to 'queued' for the outbox relay (issue #203). A rare duplicate beats a certain loss.
+     */
+    public int requeueStuckSending(Instant claimedBefore) {
+        return jdbc.sql("""
+                        update alerts set status = 'queued', claimed_at = null
+                        where status = 'sending' and mode = 'instant' and claimed_at < :before
+                        """)
+                .param("before", Sql.ts(claimedBefore)).update();
     }
 
     public void markSent(UUID id, Instant sentAt, Long telegramMessageId) {

@@ -145,6 +145,24 @@ class RedisIT {
         assertThat(caps.tryReserve(1, 2)).as("a new day").isTrue();
     }
 
+    /** Issue #203: an alert that wasn't sent gives its slot back, but a count never goes below zero. */
+    @Test
+    void anUnsentAlertGivesItsSlotBackWithoutGoingBelowZero() {
+        DailyCaps caps = new DailyCaps(redis, guard, mock(AlertRepository.class), clock);
+
+        assertThat(caps.tryReserve(31, 1)).isTrue();
+        assertThat(caps.tryReserve(31, 1)).isFalse();
+        caps.release(31); // the over-cap ask gives its count back, as the notifier does
+        caps.release(31); // the first alert, which failed
+        assertThat(caps.tryReserve(31, 1)).as("its slot is free again").isTrue();
+        assertThat(caps.tryReserve(31, 1)).isFalse();
+
+        caps.release(32);
+        caps.release(32); // nothing was reserved: stays at zero, not -2
+        assertThat(caps.tryReserve(32, 1)).isTrue();
+        assertThat(caps.tryReserve(32, 1)).as("no extra alert from a negative count").isFalse();
+    }
+
     @Test
     void theHiringRankingOrdersCompaniesByFresherPostings() {
         HiringRanking ranking = new HiringRanking(redis, guard, clock);

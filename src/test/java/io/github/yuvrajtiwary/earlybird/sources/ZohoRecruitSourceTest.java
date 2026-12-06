@@ -66,7 +66,8 @@ class ZohoRecruitSourceTest {
         assertThat(jobs.get(1).description()).startsWith("Experience required: Fresher.\nJob type: Internship.")
                 .contains("Women's returnship");
         assertThat(jobs.get(2).description()).startsWith("Experience required: 8+ Years.");
-        assertThat(jobs.get(3).description()).isNull(); // nothing given
+        // Nothing given: empty, not null, so the job is still tagged (from its title) and announced (issue #201).
+        assertThat(jobs.get(3).description()).isEmpty();
     }
 
     @Test
