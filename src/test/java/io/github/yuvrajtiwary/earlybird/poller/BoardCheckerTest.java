@@ -107,6 +107,29 @@ class BoardCheckerTest {
         verify(bus).publish(eq(Topic.JOBS_CLOSED), eq(job.toString()), any());
     }
 
+    /**
+     * Issue #201: a 304 means the list is the one read last time, so jobs it already left out are missing once more.
+     * They used to stay open until the board changed again, and for good on a board that emptied.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aNotModifiedBoardStillClosesTheJobsItLeftOut() {
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean())).thenReturn(new FetchResult.NotModified());
+        when(transaction.execute(any())).thenAnswer(
+                call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
+        UUID gone = UUID.randomUUID();
+        when(postings.markStillMissing(7, NOW, BoardDiffer.CLOSE_AFTER_MISSES)).thenReturn(List.of(gone));
+        when(bus.publish(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+
+        BoardCheckResult result = checker.check(checkedBefore);
+
+        assertThat(result.outcome()).isEqualTo(BoardCheckResult.Outcome.NOT_MODIFIED);
+        assertThat(result.closedPostings()).isEqualTo(1);
+        verify(boards).recordNotModified(7, NOW);
+        verify(bus).publish(eq(Topic.JOBS_CLOSED), eq(gone.toString()), any());
+    }
+
     @Test
     void aFailureThatDoesNotStopTheBoardClosesNothing() {
         when(sources.get(Source.WORKDAY)).thenReturn(workday);
