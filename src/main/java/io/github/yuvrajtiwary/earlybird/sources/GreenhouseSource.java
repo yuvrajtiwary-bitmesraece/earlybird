@@ -78,12 +78,21 @@ public final class GreenhouseSource implements JobSource {
             if (fetch(token, null, true) instanceof FetchResult.Jobs(List<SourceJob> all, String ignored, boolean whole)) {
                 all.forEach(j -> withContent.put(j.externalId(), j));
             }
-            return jobs.stream()
-                    .map(j -> {
-                        SourceJob full = withContent.get(j.externalId());
-                        return full == null ? j : j.withDetails(full.description(), full.departments());
-                    })
-                    .toList();
+            // Issue #211: the content list is a separate response and can be older than the plain one. A job it
+            // lacks gets its own detail call, at most DETAIL_CALLS_LIMIT of them, or it would never be described.
+            List<SourceJob> described = new ArrayList<>(jobs.size());
+            int detailCalls = 0;
+            for (SourceJob job : jobs) {
+                SourceJob full = withContent.get(job.externalId());
+                if (full != null) {
+                    described.add(job.withDetails(full.description(), full.departments()));
+                } else if (detailCalls++ < DETAIL_CALLS_LIMIT) {
+                    described.add(detail(token, job));
+                } else {
+                    described.add(job);
+                }
+            }
+            return described;
         }
         List<SourceJob> described = new ArrayList<>(jobs.size());
         for (SourceJob job : jobs) {
