@@ -138,6 +138,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- New Greenhouse jobs that the board's full-content list didn't have yet are described with a call of their own
+  (at most 5 per check). They were stored without a description, so they weren't announced or matched until the
+  nightly catch-up, and not at all outside India
+  ([#211](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/211)).
 - Jobs of a board that stopped being checked (removed by the company, or failing for a day) close, so they leave
   /live and /jobs and their queued alerts are cancelled. They stayed open for good: 129 jobs on 3 boards on
   2026-12-04. If the board answers again, the jobs it still lists reopen
