@@ -9,7 +9,8 @@ import java.util.regex.Pattern;
 
 /**
  * Removes contact details from resume text before it leaves our server for Gemini (spec section 3.8): emails,
- * phone numbers (Indian and international), links, address and PIN-code lines, and a name-like first line.
+ * phone numbers (Indian and international), links, address and PIN-code lines, a name-like first line (after any
+ * "RESUME" heading), "Name:" / "Date of Birth:" style personal-details lines, and the name wherever it comes back.
  * Skills, dates and grades are what Gemini needs; who the person is and how to reach them isn't.
  *
  * <p>The rules lean towards keeping technical text: "Node.js/Express", "ASP.NET", "2021 - 2025" and
@@ -60,6 +61,20 @@ public final class ContactStripper {
     private static final Pattern LEFTOVER_LABEL = Pattern.compile(
             "(?i)^[\\s|•·,:;/-]*(e-?mail|mail|phone|mobile|mob|tel|contact|linkedin|github|portfolio|website|web"
                     + "|blog|twitter|leetcode)?[\\s|•·,:;/-]*$");
+    // "Personal Details" lines: "Name: Asha Kumari", "Father's Name: …". The value is remembered, so the name can be
+    // removed where it comes back (the closing declaration).
+    private static final Pattern NAME_LABEL = Pattern.compile(
+            "(?i)^(?:(?:father|mother|husband|spouse|guardian)(?:'?s)?\\s+)?(?:full\\s+)?name\\s*[:–-]\\s*(.*)$");
+    private static final Pattern PERSONAL_LABEL = Pattern.compile(
+            "(?i)^(?:date\\s+of\\s+birth|birth\\s*date|d\\.?\\s?o\\.?\\s?b\\.?|gender|sex|marital\\s+status|religion"
+                    + "|caste|nationality)\\s*[:–-]");
+    private static final Pattern SEPARATORS = Pattern.compile("[|•·,;:]+");
+    // A "name" made of these words is a job title on the first line ("Java Developer"), so it isn't searched for
+    // elsewhere: that would cut the same words out of the experience section.
+    private static final Set<String> TITLE_WORDS = Set.of(
+            "engineer", "developer", "software", "student", "analyst", "manager", "intern", "designer", "scientist",
+            "consultant", "data", "web", "full", "stack", "frontend", "backend", "devops", "cloud", "lead", "senior",
+            "junior", "fresher", "graduate", "architect", "programmer", "tester", "qa");
 
     private ContactStripper() {}
 
@@ -68,35 +83,80 @@ public final class ContactStripper {
             return "";
         }
         List<String> kept = new ArrayList<>();
-        boolean firstContentLine = true;
+        List<String> names = new ArrayList<>();
+        boolean nameChecked = false;
+        boolean afterHeading = false;
         for (String rawLine : text.split("\\R")) {
             String line = rawLine.strip();
             if (line.isEmpty()) {
                 kept.add("");
                 continue;
             }
-            if (firstContentLine) {
-                firstContentLine = false;
-                if (looksLikeName(line)) {
+            // The first line that isn't a heading ("RESUME", "CURRICULUM VITAE") is where a name usually is. It's
+            // judged with its contact details taken out, for headers that put "Asha Kumari | asha@x.com" on one line.
+            if (!nameChecked && isHeader(line)) {
+                afterHeading = true;
+            } else if (!nameChecked) {
+                nameChecked = true;
+                String bare = removeContacts(line);
+                if (!bare.equals(line)) {
+                    bare = SEPARATORS.matcher(bare).replaceAll(" ").strip();
+                }
+                // Under a heading, one word is a skill or a title ("SKILLS" / "Java"), not a name.
+                boolean oneWord = !bare.contains(" ");
+                if (!bare.isEmpty() && looksLikeName(bare) && !(afterHeading && oneWord)) {
+                    names.add(bare);
                     continue;
                 }
             }
-            if (looksLikeAddress(line)) {
+            Matcher label = NAME_LABEL.matcher(line);
+            if (label.matches()) {
+                names.add(label.group(1).strip());
                 continue;
             }
-            line = EMAIL.matcher(line).replaceAll("");
-            line = URL.matcher(line).replaceAll("");
-            line = removePhones(line);
+            if (PERSONAL_LABEL.matcher(line).lookingAt() || looksLikeAddress(line)) {
+                continue;
+            }
+            line = removeContacts(line);
             if (LEFTOVER_LABEL.matcher(line).matches()) {
                 continue; // nothing left but "Email:" or separators
             }
             kept.add(line.replaceAll("\\s{2,}", " ").strip());
         }
-        return String.join("\n", kept).replaceAll("\\n{3,}", "\n\n").strip();
+        String out = String.join("\n", kept);
+        for (String name : names) {
+            out = removeName(out, name);
+        }
+        return out.replaceAll("[ \\t]*\\(\\s*\\)", "").replaceAll("\\n{3,}", "\n\n").strip();
+    }
+
+    private static boolean isHeader(String line) {
+        return HEADERS.contains(line.toLowerCase(Locale.ROOT).replaceAll("[\\s:]+$", ""));
+    }
+
+    private static String removeContacts(String line) {
+        line = EMAIL.matcher(line).replaceAll("");
+        line = URL.matcher(line).replaceAll("");
+        return removePhones(line);
+    }
+
+    /** Removes a found name (two or more words, any case and spacing) wherever it appears again. */
+    private static String removeName(String text, String name) {
+        List<String> words = new ArrayList<>();
+        for (String w : name.split("[\\s.]+")) {
+            if (w.length() >= 2) {
+                words.add(w);
+            }
+        }
+        if (words.size() < 2 || words.stream().anyMatch(w -> TITLE_WORDS.contains(w.toLowerCase(Locale.ROOT)))) {
+            return text;
+        }
+        String phrase = String.join("[\\s.]+", words.stream().map(Pattern::quote).toList());
+        return Pattern.compile("(?iu)(?<!\\p{L})" + phrase + "(?!\\p{L})").matcher(text).replaceAll("");
     }
 
     static boolean looksLikeName(String line) {
-        if (line.length() > 40 || line.matches(".*\\d.*") || HEADERS.contains(line.toLowerCase(Locale.ROOT))) {
+        if (line.length() > 40 || line.matches(".*\\d.*") || isHeader(line)) {
             return false;
         }
         // Up to 6 words, for names with initials ("Dr. A. P. J. Kalam"). The risks are lopsided: dropping a

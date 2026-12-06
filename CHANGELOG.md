@@ -138,6 +138,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- Your name no longer reaches Gemini with your resume when it sits under a "RESUME" or "CURRICULUM VITAE" heading,
+  shares a line with your email or phone, or appears in a "Name:" line or the closing declaration. "Personal
+  details" lines (father's name, date of birth, gender, marital status, religion, caste, nationality) are left out
+  too ([#199](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/199)).
 - A job a company takes down closes on the next check, as it should, instead of staying in /live and /jobs until
   something else on the board changes. A board that empties closes its jobs too; they used to stay open for good
   ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
