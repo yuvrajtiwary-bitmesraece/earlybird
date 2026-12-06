@@ -138,6 +138,21 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- Your name no longer reaches Gemini with your resume when it sits under a "RESUME" or "CURRICULUM VITAE" heading,
+  shares a line with your email or phone, or appears in a "Name:" line or the closing declaration. "Personal
+  details" lines (father's name, date of birth, gender, marital status, religion, caste, nationality) are left out
+  too ([#199](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/199)).
+- A job a company takes down closes on the next check, as it should, instead of staying in /live and /jobs until
+  something else on the board changes. A board that empties closes its jobs too; they used to stay open for good
+  ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
+- Zoho Recruit jobs that give no description, experience or job type are tagged from their title and reach
+  matching users, instead of being stored and never announced
+  ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
+- Instant alerts aren't lost any more when Telegram or the network is down for a few seconds, or when the app
+  restarts mid-send: they are sent on a later tick instead of being marked failed or left "sending" for good. An
+  alert that wasn't sent no longer counts against your daily limit, and an alert moved to the evening digest
+  because you were over the limit can't arrive instantly as well
+  ([#203](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/203)).
 - Jobs asking for "up to 2 years" (or "less than 2 years", "max 2 years", "2 years or less") reach freshers. They
   were read as "2 years or more", so freshers never got them and people with a year got them at a lower score
   ([#205](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/205)).

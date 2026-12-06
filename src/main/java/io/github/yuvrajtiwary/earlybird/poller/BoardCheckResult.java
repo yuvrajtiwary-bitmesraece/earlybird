@@ -35,7 +35,12 @@ public record BoardCheckResult(
     }
 
     static BoardCheckResult notModified(Board board) {
-        return new BoardCheckResult(board.id(), board.source(), Outcome.NOT_MODIFIED, 0, 0, 0, null);
+        return notModified(board, 0);
+    }
+
+    /** A 304 can still close jobs the previous list had already left out (issue #201). */
+    static BoardCheckResult notModified(Board board, int closedPostings) {
+        return new BoardCheckResult(board.id(), board.source(), Outcome.NOT_MODIFIED, 0, 0, closedPostings, null);
     }
 
     static BoardCheckResult suspiciousEmpty(Board board, String error) {

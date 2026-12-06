@@ -133,7 +133,12 @@ class PollerIT {
         assertThat(stored(board).get("1").missingCount()).isEqualTo(1);
         assertThat(stored(board).get("1").closedAt()).isNull();
 
-        assertThat(checker.check(reload(board)).closedPostings()).isEqualTo(1);
+        // The board doesn't change again, so a real server answers 304 from now on. That is the second miss
+        // (issue #201): it used to wait for the board's next real change.
+        stubNotModified(board, "W/\"v3\"");
+        BoardCheckResult unchanged = checker.check(reload(board));
+        assertThat(unchanged.outcome()).isEqualTo(Outcome.NOT_MODIFIED);
+        assertThat(unchanged.closedPostings()).isEqualTo(1);
         Posting closed = stored(board).get("1");
         assertThat(closed.closedAt()).isNotNull();
         await().untilAsserted(() -> assertThat(closedEvents())
@@ -166,6 +171,8 @@ class PollerIT {
         assertThat(stored(board).values()).allMatch(p -> p.missingCount() == 1 && p.closedAt() == null);
         assertThat(reload(board).consecutiveFailures()).isZero();
 
+        // The empty list's ETag is stored, so every later check is a 304; that must still close the jobs (#201).
+        stubNotModified(board, "W/\"empty\"");
         assertThat(checker.check(reload(board)).closedPostings()).isEqualTo(5);
     }
 

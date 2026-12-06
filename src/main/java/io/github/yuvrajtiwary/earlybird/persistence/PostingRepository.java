@@ -160,6 +160,28 @@ public class PostingRepository {
     }
 
     /**
+     * A 304 (issue #201): the board's list is the one read last time, so the open jobs it already left out are missing
+     * once more. Without this, a removed job waited for the board's next real change to close, and a board that
+     * emptied never closed its jobs. Returns the ids closed now.
+     */
+    public List<UUID> markStillMissing(long boardId, Instant now, int closeAfterMisses) {
+        return jdbc.sql("""
+                        with missed as (
+                            update postings set missing_count = missing_count + 1,
+                                closed_at = case when missing_count + 1 >= :closeAfter then :now end
+                            where board_id = :b and closed_at is null and missing_count > 0
+                            returning id, closed_at
+                        )
+                        select id from missed where closed_at is not null
+                        """)
+                .param("closeAfter", closeAfterMisses)
+                .param("now", Sql.ts(now))
+                .param("b", boardId)
+                .query(UUID.class)
+                .list();
+    }
+
+    /**
      * Content hashes from this set on a posting still open, or open at some point since {@code since} (repost
      * detection). Issue #190: "first seen since" missed the reposts that matter most: a job open for over a month,
      * closed and posted again under a new id to bump it up the list, which went out as a new job.
