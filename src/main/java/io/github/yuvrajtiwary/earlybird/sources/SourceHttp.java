@@ -26,6 +26,7 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.exc.JacksonIOException;
 
 /**
  * The HTTP client every job source shares (spec section 3.6).
@@ -205,6 +206,14 @@ public final class SourceHttp {
                     }, true);
         } catch (SourceException e) {
             throw e;
+        } catch (JacksonIOException e) {
+            // Issue #213: the connection broke while Jackson read the body. That's the network, not bad JSON, so
+            // it's retried; only our own size limit, which Jackson wraps the same way, is the response's fault.
+            if (e.getCause() instanceof BodyTooLargeException tooLarge) {
+                throw new SourceException(Kind.BAD_RESPONSE, 200, null, tooLarge.getMessage(), tooLarge);
+            }
+            throw new SourceException(Kind.NETWORK, 0, null, "network error reading " + uri.getHost() + ": "
+                    + e.getCause().getClass().getSimpleName(), e);
         } catch (JacksonException e) {
             throw new SourceException(Kind.BAD_RESPONSE, 200, null, "unreadable JSON from " + uri.getHost(), e);
         } catch (ResourceAccessException e) {

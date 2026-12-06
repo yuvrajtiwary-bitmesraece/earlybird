@@ -138,6 +138,9 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- A job list whose connection breaks while it is being read is retried as a network error, instead of failing
+  that board's check at once as "unreadable JSON"
+  ([#213](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/213)).
 - Your name no longer reaches Gemini with your resume when it sits under a "RESUME" or "CURRICULUM VITAE" heading,
   shares a line with your email or phone, or appears in a "Name:" line or the closing declaration. "Personal
   details" lines (father's name, date of birth, gender, marital status, religion, caste, nationality) are left out
