@@ -10,9 +10,9 @@ import org.junit.jupiter.api.Test;
 /** Contact details must never reach Gemini; technical text must survive. */
 class ContactStripperTest {
 
-    /** Each line is preceded by a header so the "name on the first line" rule doesn't interfere. */
+    /** Each line follows a plain content line, so the "name on the first line" rule doesn't interfere. */
     private static String strip(String line) {
-        return ContactStripper.strip("SKILLS\n" + line).replaceFirst("^SKILLS\\n?", "");
+        return ContactStripper.strip("Built REST APIs\n" + line).replaceFirst("^Built REST APIs\\n?", "");
     }
 
     @ParameterizedTest(name = "removes: {0}")
@@ -65,6 +65,55 @@ class ContactStripperTest {
         assertThat(ContactStripper.strip("Asha Kumari\nSKILLS\nJava")).isEqualTo("SKILLS\nJava");
         assertThat(ContactStripper.strip("ASHA KUMARI\nJava")).isEqualTo("Java");
         assertThat(ContactStripper.strip("Dr. A. P. J. Kalam\nJava")).isEqualTo("Java");
+    }
+
+    @Test
+    void aHeadingDoesNotUseUpTheNameCheck() {
+        assertThat(ContactStripper.strip("RESUME\nASHA KUMARI\nJava")).isEqualTo("RESUME\nJava");
+        assertThat(ContactStripper.strip("Curriculum Vitae\n\nAsha Kumari\nJava")).isEqualTo("Curriculum Vitae\n\nJava");
+    }
+
+    @Test
+    void aNameSharingItsLineWithContactDetailsIsDropped() {
+        assertThat(ContactStripper.strip("Asha Kumari   asha@example.com | +91 98765 43210\nJava")).isEqualTo("Java");
+    }
+
+    @Test
+    void personalDetailsLinesAreDropped() {
+        String clean = ContactStripper.strip(String.join("\n",
+                "Built REST APIs with Spring Boot",
+                "PERSONAL DETAILS",
+                "Name: Asha Kumari",
+                "Father's Name: Ramesh Kumar",
+                "Date of Birth: 12/05/2002",
+                "D.O.B. - 12 May 2002",
+                "Gender: Female",
+                "Marital Status: Single",
+                "Nationality: Indian",
+                "Languages: English, Hindi"));
+
+        assertThat(clean).doesNotContain("Asha", "Ramesh", "2002", "Female", "Single", "Indian");
+        assertThat(clean).contains("Built REST APIs with Spring Boot", "PERSONAL DETAILS", "Languages: English, Hindi");
+    }
+
+    @Test
+    void aFoundNameIsRemovedWhereItComesBack() {
+        String clean = ContactStripper.strip(String.join("\n",
+                "RESUME",
+                "Asha Kumari",
+                "Java developer at Acme",
+                "I hereby declare that the above information is true.",
+                "(ASHA KUMARI)",
+                "Signed: asha  kumari, Bengaluru"));
+
+        assertThat(clean).doesNotContainIgnoringCase("asha").doesNotContainIgnoringCase("kumari");
+        assertThat(clean).contains("Java developer at Acme", "I hereby declare");
+    }
+
+    @Test
+    void aJobTitleOnTheFirstLineIsNotSearchedForElsewhere() {
+        assertThat(ContactStripper.strip("Java Developer\nWorked as Java Developer at Acme"))
+                .isEqualTo("Worked as Java Developer at Acme");
     }
 
     @Test
