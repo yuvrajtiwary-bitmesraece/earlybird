@@ -185,11 +185,13 @@ public class JobTagger {
         Double min = years(item.path("min_years"));
         Double max = years(item.path("max_years"));
         boolean fresherFriendly = item.path("fresher_friendly").asBoolean(false);
-        if (min == null) {
+        if (min == null && max == null) {
             // The model found no years, yet the posting states them: it missed them, or never saw them (issue #50).
             FallbackTagger.Years stated = statedExperience(p.descriptionText());
             min = stated.min();
             max = stated.max();
+        } else if (min == null) {
+            min = 0.0; // only a ceiling: "up to 2 years" is 0 to 2 (issue #205), not the text's "2 or more"
         }
         if (min != null && max != null && max < min) {
             max = null;

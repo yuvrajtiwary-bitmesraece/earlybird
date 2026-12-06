@@ -17,7 +17,8 @@ Rules:
   program or project manager title, or an assistant or deputy manager grade, says nothing about seniority by
   itself: "Associate Product Manager" is junior, "Senior Product Manager" senior; use the years when stated.
 - min_years / max_years: the years of experience required, as numbers, from phrases like "3+ years" (min 3,
-  max null) or "2-4 years" (min 2, max 4). Null if not stated.
+  max null), "2-4 years" (min 2, max 4) or "up to 2 years" / "less than 2 years" (min 0, max 2). Null if not
+  stated.
 - fresher_friendly: true only if the posting is clearly open to freshers or new graduates (internship,
   new grad, 0 years required, "freshers welcome").
 - employment_type and work_mode: as stated. A location like "Remote" or "Hybrid" counts as stating the work mode.

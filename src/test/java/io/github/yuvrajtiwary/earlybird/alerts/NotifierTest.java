@@ -49,12 +49,16 @@ class NotifierTest {
     private final UUID id = Ids.newId();
 
     private void given(Alert.Status status, User.Status userStatus, Instant closedAt) {
-        Alert alert = new Alert(id, 7, Ids.newId(), 80, List.of("Java"), List.of(), Alert.Mode.INSTANT, status,
+        given(Alert.Mode.INSTANT, status, userStatus, closedAt);
+    }
+
+    private void given(Alert.Mode mode, Alert.Status status, User.Status userStatus, Instant closedAt) {
+        Alert alert = new Alert(id, 7, Ids.newId(), 80, List.of("Java"), List.of(), mode, status,
                 Instant.now(), null, null, null, null);
         when(alerts.findDelivery(id)).thenReturn(Optional.of(new Delivery(alert, 42, userStatus, 10, "Backend Engineer",
                 "Acme", "https://x", "Bengaluru", Instant.now(), closedAt, List.of(), "onsite", null, null, List.of("Java"), "acme.com", null)));
         when(caps.tryReserve(anyLong(), eq(10))).thenReturn(true);
-        when(alerts.claimForSending(id)).thenReturn(true);
+        when(alerts.claimForSending(eq(id), any())).thenReturn(true);
     }
 
     private static Message sent() {
@@ -82,7 +86,7 @@ class NotifierTest {
     @Test
     void losingTheClaimMeansSomeoneElseIsSendingIt() {
         given(Alert.Status.QUEUED, User.Status.ACTIVE, null);
-        when(alerts.claimForSending(id)).thenReturn(false);
+        when(alerts.claimForSending(eq(id), any())).thenReturn(false);
 
         notifier.deliver(id, false);
         verify(telegram, never()).sendMessage(anyLong(), anyString(), any(), any());
@@ -108,9 +112,10 @@ class NotifierTest {
 
         notifier.deliver(id, false);
         var order = inOrder(alerts, caps);
-        order.verify(alerts).claimForSending(id); // only the copy that owns the alert moves it
+        order.verify(alerts).claimForSending(eq(id), any()); // only the copy that owns the alert moves it
         order.verify(caps).tryReserve(anyLong(), eq(10));
         order.verify(alerts).moveToDigest(id);
+        verify(caps).release(7); // the over-cap ask doesn't keep a slot (issue #203)
         verify(telegram, never()).sendMessage(anyLong(), anyString(), any(), any());
     }
 
@@ -122,6 +127,7 @@ class NotifierTest {
 
         assertThat(notifier.deliver(id, false)).isEqualTo(Alert.Status.FAILED);
         verify(users).updateStatus(7, User.Status.BLOCKED);
+        verify(caps).release(7); // nothing was sent, so the day's slot is given back (issue #203)
     }
 
     @Test
@@ -148,14 +154,54 @@ class NotifierTest {
                 .hasMessageContaining("Bad Request: can't parse entities");
         verify(alerts).markStatus(id, Alert.Status.FAILED);
         verify(telegram, times(1)).sendMessage(eq(42L), anyString(), any(), any()); // not retried
+        verify(caps).release(7);
     }
 
+    /**
+     * Issue #203: after three attempts the alert goes back to 'queued' for the outbox relay to ask again, with its
+     * daily-cap slot given back. Failing it lost the alert to a 10-second Telegram or network outage.
+     */
     @Test
-    void givesUpAfterThreeFailedAttempts() {
+    void afterThreeFailedAttemptsTheAlertWaitsForTheRelay() {
         given(Alert.Status.QUEUED, User.Status.ACTIVE, null);
         when(telegram.sendMessage(eq(42L), anyString(), any(), any())).thenThrow(new TelegramException(0, "network error", null));
 
-        assertThat(notifier.deliver(id, false)).isEqualTo(Alert.Status.FAILED);
+        assertThat(notifier.deliver(id, false)).isEqualTo(Alert.Status.QUEUED);
         verify(telegram, times(Notifier.MAX_ATTEMPTS)).sendMessage(eq(42L), anyString(), any(), any());
+        verify(alerts).releaseClaim(id);
+        verify(caps).release(7);
+        verify(alerts, never()).markStatus(any(), any());
+    }
+
+    /** Issue #203: a redelivered event for an alert moved to the digest must not send it now, past the cap. */
+    @Test
+    void anAlertMovedToTheDigestIsLeftForTheDigest() {
+        given(Alert.Mode.DIGEST, Alert.Status.QUEUED, User.Status.ACTIVE, null);
+
+        assertThat(notifier.deliver(id, false)).isEqualTo(Alert.Status.QUEUED);
+        verify(alerts, never()).claimForSending(any(), any());
+        verify(caps, never()).tryReserve(anyLong(), anyInt());
+        verify(telegram, never()).sendMessage(anyLong(), anyString(), any(), any());
+    }
+
+    /** Issue #203: an error after the claim puts the alert back, so the event's retries can still send it. */
+    @Test
+    void anErrorAfterTheClaimPutsTheAlertBack() {
+        given(Alert.Status.QUEUED, User.Status.ACTIVE, null);
+        when(caps.tryReserve(anyLong(), eq(10))).thenThrow(new IllegalStateException("database down"));
+
+        assertThatThrownBy(() -> notifier.deliver(id, false)).isInstanceOf(IllegalStateException.class);
+        verify(alerts).releaseClaim(id);
+        verify(caps, never()).release(anyLong()); // nothing was reserved
+    }
+
+    @Test
+    void anErrorWhileSendingGivesBackTheClaimAndTheSlot() {
+        given(Alert.Status.QUEUED, User.Status.ACTIVE, null);
+        when(telegram.sendMessage(eq(42L), anyString(), any(), any())).thenThrow(new IllegalStateException("bug"));
+
+        assertThatThrownBy(() -> notifier.deliver(id, false)).isInstanceOf(IllegalStateException.class);
+        verify(alerts).releaseClaim(id);
+        verify(caps).release(7);
     }
 }

@@ -115,6 +115,8 @@ class OutboxRelayTest {
                 OutboxRelay.BATCH);
         verify(alerts).findQueuedInstant(NOW.minus(Duration.ofMinutes(2)), NOW.minus(Duration.ofHours(24)),
                 OutboxRelay.BATCH);
+        // Issue #203: alerts a dead process left 'sending' go back to 'queued' first, so this run re-requests them.
+        verify(alerts).requeueStuckSending(NOW.minus(Duration.ofMinutes(10)));
     }
 
     /** Kafka is down: mark only what got through, and don't wait on timeouts for the remaining kinds. */

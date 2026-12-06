@@ -138,7 +138,7 @@ Payloads:
 Rules:
 - **Producer:** `acks=all`, `enable.idempotence=true`, `compression.type=zstd` (fall back to `lz4` if unsupported), `linger.ms=20`. Keep each message under 8 KB before compression.
 - **Consumers:** auto-commit off. Acknowledge only after the database transaction commits. `max.poll.records` around 20.
-- **Errors:** retry 3 times with backoff (1 s, 5 s, 30 s), then publish to `eb.dlq.v1` and notify the admin on Telegram.
+- **Errors:** retry 3 times with backoff (1 s, 5 s, 30 s), then publish to `eb.dlq.v1` and notify the admin on Telegram. *Changed on 2026-12-06 (issue #209): a failure caused by the database being unreachable keeps retrying every 30 s for up to 30 minutes before the dead letter, so a database restart doesn't dead-letter every event that arrived during it.*
 - **Idempotency:** a `processed_events(event_id, consumer)` row is inserted in the same transaction as the consumer's database writes. Duplicate deliveries are skipped.
 - **Outbox-lite:** the poller writes postings first and sets `postings.event_published_at` after a successful publish. At the end of each tick, republish any posting older than 1 minute whose `event_published_at` is still null. Likewise, re-publish `queued` instant alerts older than 2 minutes that were never delivered.
 - **No auto-created topics** (`allow.auto.create.topics=false`). On startup, check the topics exist and log a clear error if they don't.

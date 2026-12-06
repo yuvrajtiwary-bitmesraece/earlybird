@@ -154,6 +154,24 @@ class SourceHttpTest {
         wm.verify(3, getRequestedFor(urlEqualTo("/trickle")));
     }
 
+    /**
+     * A connection that breaks mid-body while Jackson reads it is a network error, retried, not "unreadable JSON"
+     * (checked for issue #201: Spring reports it before Jackson's own exception can reach us).
+     */
+    @Test
+    void aJsonBodyCutOffMidwayIsANetworkErrorAndIsRetried() {
+        wm.stubFor(get(urlEqualTo("/trickle-json")).willReturn(aResponse().withStatus(200)
+                .withFault(com.github.tomakehurst.wiremock.http.Fault.MALFORMED_RESPONSE_CHUNK)));
+
+        assertTimeoutPreemptively(Duration.ofSeconds(15), () ->
+                assertThatThrownBy(() -> http.get(uri("/trickle-json"), null, b -> TestHttp.MAPPER.readTree(b)))
+                        .isInstanceOfSatisfying(SourceException.class, e -> {
+                            assertThat(e.kind()).isEqualTo(Kind.NETWORK);
+                            assertThat(e.getMessage()).doesNotContain("unreadable JSON");
+                        }));
+        wm.verify(3, getRequestedFor(urlEqualTo("/trickle-json")));
+    }
+
     @Test
     void invalidJsonIsABadResponseAndIsNotRetried() {
         wm.stubFor(get(urlEqualTo("/html")).willReturn(aResponse().withStatus(200).withBody("<html>oops</html>")));

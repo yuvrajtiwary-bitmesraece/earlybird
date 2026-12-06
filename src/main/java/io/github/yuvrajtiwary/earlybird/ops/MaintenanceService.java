@@ -75,18 +75,33 @@ public class MaintenanceService {
             log.warn("The database is over {} MB: keeping closed postings {} days instead of {}",
                     SHRINK_BYTES / (1024 * 1024), CLOSED_POSTINGS_WHEN_FULL.toDays(), CLOSED_POSTINGS.toDays());
         }
+        // Issue #207: each step on its own, so one that fails (a board whose check throws, a timeout) doesn't skip
+        // the rest, the database-size warning included. A failed step counts 0 and is logged.
         var result = new Result(
-                repository.deleteClosedPostings(now.minus(full ? CLOSED_POSTINGS_WHEN_FULL : CLOSED_POSTINGS)),
-                repository.clearStaleDescriptions(now.minus(UNTAGGED_DESCRIPTIONS)),
-                repository.deleteAlerts(now.minus(ALERTS)),
-                repository.deleteProcessedEvents(now.minus(PROCESSED_EVENTS)),
-                repository.deleteTelegramUpdates(now.minus(TELEGRAM_UPDATES)),
-                repository.deleteTicks(now.minus(TICKS)),
-                reEnableBoardsThatAnswer(now),
-                catchUp()); // after retention, so tonight's descriptions aren't cleared as stale
+                step("closed postings", () -> repository.deleteClosedPostings(
+                        now.minus(full ? CLOSED_POSTINGS_WHEN_FULL : CLOSED_POSTINGS))),
+                step("stale descriptions", () -> repository.clearStaleDescriptions(now.minus(UNTAGGED_DESCRIPTIONS))),
+                step("alerts", () -> repository.deleteAlerts(now.minus(ALERTS))),
+                step("processed events", () -> repository.deleteProcessedEvents(now.minus(PROCESSED_EVENTS))),
+                step("telegram updates", () -> repository.deleteTelegramUpdates(now.minus(TELEGRAM_UPDATES))),
+                step("ticks", () -> repository.deleteTicks(now.minus(TICKS))),
+                step("re-enabling boards", () -> reEnableBoardsThatAnswer(now)),
+                step("catch-up", this::catchUp)); // after retention, so tonight's descriptions aren't cleared as stale
         log.info("Maintenance: {}", result);
-        warnIfLarge();
+        step("database size", () -> {
+            warnIfLarge();
+            return 0;
+        });
         return result;
+    }
+
+    private static int step(String name, java.util.function.IntSupplier work) {
+        try {
+            return work.getAsInt();
+        } catch (RuntimeException e) {
+            log.error("Maintenance step '{}' failed; carrying on with the rest", name, e);
+            return 0;
+        }
     }
 
     private void warnIfLarge() {

@@ -138,6 +138,37 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- Your name no longer reaches Gemini with your resume when it sits under a "RESUME" or "CURRICULUM VITAE" heading,
+  shares a line with your email or phone, or appears in a "Name:" line or the closing declaration. "Personal
+  details" lines (father's name, date of birth, gender, marital status, religion, caste, nationality) are left out
+  too ([#199](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/199)).
+- A job a company takes down closes on the next check, as it should, instead of staying in /live and /jobs until
+  something else on the board changes. A board that empties closes its jobs too; they used to stay open for good
+  ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
+- Zoho Recruit jobs that give no description, experience or job type are tagged from their title and reach
+  matching users, instead of being stored and never announced
+  ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
+- Instant alerts aren't lost any more when Telegram or the network is down for a few seconds, or when the app
+  restarts mid-send: they are sent on a later tick instead of being marked failed or left "sending" for good. An
+  alert that wasn't sent no longer counts against your daily limit, and an alert moved to the evening digest
+  because you were over the limit can't arrive instantly as well
+  ([#203](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/203)).
+- Jobs asking for "up to 2 years" (or "less than 2 years", "max 2 years", "2 years or less") reach freshers. They
+  were read as "2 years or more", so freshers never got them and people with a year got them at a lower score
+  ([#205](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/205)).
+- Operations hardening ([#207](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/207)):
+  - The request-body limit runs before anything reads the body, so an oversized PUT, PATCH or DELETE form body
+    is refused instead of read whole.
+  - Job locks are given back while Redis is still up at shutdown. Before, they were held until their lease ran
+    out, and the next process waited for it.
+  - A failed /admin_tick, or a Redis lock call whose reply timed out, no longer keeps the tick lock for its full
+    lease.
+  - Each nightly maintenance step runs even if an earlier one fails.
+  - A board whose check crashes is reported as that board's error by the validator, and the run goes on.
+- A database outage of more than about half a minute no longer loses events. Each event that failed meanwhile
+  went to the dead-letter topic after 36 s of retries, and a new job's event going there meant nobody got its
+  alert. A failure caused by the database being away now keeps retrying every 30 s for up to 30 minutes
+  ([#209](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/209)).
 - New Greenhouse jobs that the board's full-content list didn't have yet are described with a call of their own
   (at most 5 per check). They were stored without a description, so they weren't announced or matched until the
   nightly catch-up, and not at all outside India
