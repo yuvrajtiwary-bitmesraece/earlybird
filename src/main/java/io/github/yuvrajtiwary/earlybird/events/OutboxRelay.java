@@ -47,6 +47,11 @@ public class OutboxRelay {
     /** Untagged postings this old are never tagged (TaggingWorker.MAX_AGE), and a day-old alert isn't news. */
     static final Duration POSTING_MAX_AGE = Duration.ofDays(7);
     static final Duration ALERT_MAX_AGE = Duration.ofHours(24);
+    /**
+     * Issue #203: an instant alert 'sending' this long after its claim belongs to a process that died mid-send. A send
+     * takes at most a few minutes (three attempts, 429 waits, 40 s reads), so ten is safely past it.
+     */
+    static final Duration STUCK_SENDING = Duration.ofMinutes(10);
     /** Per kind and run; a long outage's backlog drains over a few ticks. */
     static final int BATCH = 100;
     private static final long PUBLISH_TIMEOUT_SECONDS = 15;
@@ -101,6 +106,10 @@ public class OutboxRelay {
             return stopped(enriched.failure(), discovered.accepted().size(), enriched.accepted().size(), 0);
         }
 
+        int requeued = alerts.requeueStuckSending(now.minus(STUCK_SENDING));
+        if (requeued > 0) {
+            log.warn("Outbox relay put back {} instant alert(s) stuck in 'sending' (a process died mid-send)", requeued);
+        }
         sends = new LinkedHashMap<>();
         for (Alert a : alerts.findQueuedInstant(now.minus(ALERT_GRACE), now.minus(ALERT_MAX_AGE), BATCH)) {
             // "recent" isn't stored, so a re-requested recent match is labelled as a new one; a rare cosmetic loss.

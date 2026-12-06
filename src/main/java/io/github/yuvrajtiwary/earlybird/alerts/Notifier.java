@@ -99,6 +99,9 @@ public class Notifier implements InitializingBean {
         if (alert.status() != Alert.Status.QUEUED) {
             return alert.status(); // already handled (redelivery)
         }
+        if (alert.mode() != Alert.Mode.INSTANT) {
+            return alert.status(); // moved to the digest (over the cap): the evening digest sends it (issue #203)
+        }
         if (d.userStatus() != User.Status.ACTIVE) {
             return finish(alertId, Alert.Status.SKIPPED, "user_inactive");
         }
@@ -107,15 +110,35 @@ public class Notifier implements InitializingBean {
         }
         // Claim before touching the cap. Copies of the same event that lose the claim must neither use up the
         // user's daily cap nor move an alert that the winner is already sending back to the digest.
-        if (!alerts.claimForSending(alertId)) {
+        if (!alerts.claimForSending(alertId, clock.instant())) {
             return Alert.Status.SENDING; // another delivery got there first
         }
-        if (alert.mode() == Alert.Mode.INSTANT && !caps.tryReserve(alert.userId(), d.dailyCap())) {
-            alerts.moveToDigest(alertId);
-            count("over_cap");
-            return Alert.Status.QUEUED;
+        boolean reserved = false;
+        try {
+            if (!caps.tryReserve(alert.userId(), d.dailyCap())) {
+                caps.release(alert.userId()); // the ask counted one; keep the count to alerts really reserved
+                alerts.moveToDigest(alertId);
+                count("over_cap");
+                return Alert.Status.QUEUED;
+            }
+            reserved = true;
+            Alert.Status status = send(d, recent);
+            if (status != Alert.Status.SENT) {
+                caps.release(alert.userId()); // nothing reached the user: the slot is theirs again
+            }
+            return status;
+        } catch (DeadLetterException e) {
+            caps.release(alert.userId()); // marked failed for good; the dead letter tells the admin
+            throw e;
+        } catch (RuntimeException e) {
+            // Issue #203: anything else after the claim (the database, Redis) put the alert back, so the event's
+            // retries, or the outbox relay, send it. It used to stay 'sending' for good.
+            alerts.releaseClaim(alertId);
+            if (reserved) {
+                caps.release(alert.userId());
+            }
+            throw e;
         }
-        return send(d, recent);
     }
 
     private Alert.Status send(Delivery d, boolean recent) {
@@ -149,7 +172,11 @@ public class Notifier implements InitializingBean {
                 break;
             }
         }
-        return finish(id, Alert.Status.FAILED, "gave_up");
+        // Issue #203: Telegram or the network was down for the three attempts. Back to 'queued', so the outbox relay
+        // asks again on a later tick (within its 24 h window); failing it lost the alert to a 10-second outage.
+        alerts.releaseClaim(id);
+        count("gave_up");
+        return Alert.Status.QUEUED;
     }
 
     private Alert.Status finish(UUID id, Alert.Status status, String result) {

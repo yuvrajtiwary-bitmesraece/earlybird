@@ -148,6 +148,11 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
 - Zoho Recruit jobs that give no description, experience or job type are tagged from their title and reach
   matching users, instead of being stored and never announced
   ([#201](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/201)).
+- Instant alerts aren't lost any more when Telegram or the network is down for a few seconds, or when the app
+  restarts mid-send: they are sent on a later tick instead of being marked failed or left "sending" for good. An
+  alert that wasn't sent no longer counts against your daily limit, and an alert moved to the evening digest
+  because you were over the limit can't arrive instantly as well
+  ([#203](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/203)).
 - Jobs of a board that stopped being checked (removed by the company, or failing for a day) close, so they leave
   /live and /jobs and their queued alerts are cancelled. They stayed open for good: 129 jobs on 3 boards on
   2026-12-04. If the board answers again, the jobs it still lists reopen
