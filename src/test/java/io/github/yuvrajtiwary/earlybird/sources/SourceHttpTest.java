@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.core.exc.JacksonIOException;
 
 class SourceHttpTest {
 
@@ -170,6 +171,34 @@ class SourceHttpTest {
                             assertThat(e.getMessage()).doesNotContain("unreadable JSON");
                         }));
         wm.verify(3, getRequestedFor(urlEqualTo("/trickle-json")));
+    }
+
+    /**
+     * Issue #213, the other timing of the test above: when the break reaches Jackson mid-read, Jackson wraps the
+     * IOException. That is still a network error, retried, not "unreadable JSON".
+     */
+    @Test
+    void aConnectionBreakingWhileJacksonReadsIsANetworkErrorAndIsRetried() {
+        wm.stubFor(get(urlEqualTo("/broken-read")).willReturn(okJson("{\"jobs\": []}")));
+
+        assertThatThrownBy(() -> http.get(uri("/broken-read"), null, b -> {
+            throw JacksonIOException.construct(new java.io.IOException("Connection reset"));
+        })).isInstanceOfSatisfying(SourceException.class, e -> {
+            assertThat(e.kind()).isEqualTo(Kind.NETWORK);
+            assertThat(e.getMessage()).doesNotContain("unreadable JSON");
+        });
+        wm.verify(3, getRequestedFor(urlEqualTo("/broken-read")));
+    }
+
+    /** Our size limit, met while Jackson reads, stays the response's fault: not retried. */
+    @Test
+    void aBodyOverTheLimitMetWhileJacksonReadsIsABadResponse() {
+        wm.stubFor(get(urlEqualTo("/huge")).willReturn(okJson("{\"jobs\": []}")));
+
+        assertThatThrownBy(() -> http.get(uri("/huge"), null, b -> {
+            throw JacksonIOException.construct(new SourceHttp.BodyTooLargeException(SourceHttp.MAX_BODY_BYTES));
+        })).isInstanceOfSatisfying(SourceException.class, e -> assertThat(e.kind()).isEqualTo(Kind.BAD_RESPONSE));
+        wm.verify(1, getRequestedFor(urlEqualTo("/huge")));
     }
 
     @Test
