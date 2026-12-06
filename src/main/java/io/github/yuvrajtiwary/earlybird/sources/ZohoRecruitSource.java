@@ -215,6 +215,8 @@ public final class ZohoRecruitSource implements JobSource {
         if (body != null && !body.isBlank()) {
             text.append(text.isEmpty() ? "" : "\n").append(body);
         }
-        return text.isEmpty() ? null : HtmlText.normalize(text.toString());
+        // Empty, not null: a job stored without a description is never tagged, so it would never reach anyone, and Zoho
+        // has nothing more to fetch (issue #201). The tagger reads the title.
+        return text.isEmpty() ? "" : HtmlText.normalize(text.toString());
     }
 }
