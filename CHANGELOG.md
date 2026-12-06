@@ -138,6 +138,9 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- Jobs asking for "up to 2 years" (or "less than 2 years", "max 2 years", "2 years or less") reach freshers. They
+  were read as "2 years or more", so freshers never got them and people with a year got them at a lower score
+  ([#205](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/205)).
 - Jobs of a board that stopped being checked (removed by the company, or failing for a day) close, so they leave
   /live and /jobs and their queued alerts are cancelled. They stayed open for good: 129 jobs on 3 boards on
   2026-12-04. If the board answers again, the jobs it still lists reopen
