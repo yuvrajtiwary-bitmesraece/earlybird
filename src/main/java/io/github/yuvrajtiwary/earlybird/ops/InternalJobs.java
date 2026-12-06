@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.SmartLifecycle;
 
 /**
  * The three timed jobs (spec 3.3), each behind its own lock so a run that's still going makes the next one skip
@@ -22,8 +23,15 @@ import org.springframework.beans.factory.ObjectProvider;
  * restart used to keep its lock for the whole lease, 10 minutes for a tick, so the next instance skipped every tick
  * until then. A partial run is harmless: each board check is its own transaction, and the interrupted tick's row is
  * marked failed by the next tick.
+ *
+ * <p>Issue #207: the release happens in {@link #stop()}, a lifecycle phase that comes after the web server stops
+ * and before Redis's connection factory does. Releasing in {@code destroy()} came too late: Lettuce is a lifecycle
+ * bean, already stopped by then, so the Redis release failed quietly and the lock stayed for its lease.
  */
-public class InternalJobs implements DisposableBean {
+public class InternalJobs implements SmartLifecycle, DisposableBean {
+
+    /** Below the web server's graceful shutdown (stopped first), above Lettuce's phase 0 (stopped after us). */
+    static final int PHASE = SmartLifecycle.DEFAULT_PHASE - 4096;
 
     private static final Logger log = LoggerFactory.getLogger(InternalJobs.class);
 
@@ -72,6 +80,7 @@ public class InternalJobs implements DisposableBean {
     private final ObjectProvider<MaintenanceService> maintenance;
     /** The locks held by runs still going, released at shutdown. */
     private final Set<DistributedLock.Handle> held = ConcurrentHashMap.newKeySet();
+    private volatile boolean running;
 
     public InternalJobs(DistributedLock lock, ObjectProvider<TickService> ticks, ObjectProvider<DigestService> digests,
             ObjectProvider<MaintenanceService> maintenance) {
@@ -133,14 +142,41 @@ public class InternalJobs implements DisposableBean {
         };
     }
 
+    @Override
+    public void start() {
+        running = true;
+    }
+
     /**
-     * Shutdown: releases the locks of runs still going, so the next instance doesn't wait out their lease. Spring
-     * destroys this bean before the lock and its Redis or database connection.
+     * Shutdown: releases the locks of runs still going, so the next instance doesn't wait out their lease. Runs while
+     * Redis and the database are still connected (see {@link #PHASE}).
      */
     @Override
+    public void stop() {
+        releaseHeld();
+        running = false;
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running;
+    }
+
+    @Override
+    public int getPhase() {
+        return PHASE;
+    }
+
+    /** A backstop for contexts closed without the lifecycle stop; normally nothing is left by now. */
+    @Override
     public void destroy() {
+        releaseHeld();
+    }
+
+    private void releaseHeld() {
         int released = 0;
         for (DistributedLock.Handle handle : held) {
+            held.remove(handle);
             try {
                 handle.close();
                 released++;
