@@ -194,6 +194,12 @@ public class TaggingWorker implements InitializingBean, SmartLifecycle {
         }
         Map<UUID, PostingTags> result = new HashMap<>();
         for (int from = 0; from < ask.size(); from += BATCH) {
+            // Issue #205: the reserve was checked once for the whole claim, which can take several calls (and their
+            // retries). Check again before each further call, so the claim stops at the resumes' reserve.
+            if (from > 0 && budget.remainingToday() <= RESUME_RESERVE) {
+                forResumes += ask.size() - from;
+                break;
+            }
             if (!askGemini(ask.subList(from, Math.min(from + BATCH, ask.size())), result)) {
                 break; // Gemini is down or the budget is spent: the rest get keyword tags
             }
