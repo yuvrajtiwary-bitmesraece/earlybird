@@ -1,5 +1,6 @@
 package io.github.yuvrajtiwary.earlybird.sources;
 
+import io.github.yuvrajtiwary.earlybird.poller.CatchUp;
 import io.github.yuvrajtiwary.earlybird.sources.JobSource.FetchResult;
 import io.github.yuvrajtiwary.earlybird.sources.SeedBoards.SeedBoard;
 import io.github.yuvrajtiwary.earlybird.sources.SourceException.Kind;
@@ -32,14 +33,16 @@ public final class BoardValidator {
         }
     }
 
-    /** A place counts when no letter touches it, so Workday's "India_Gurgaon" counts too (issue #165). */
-    private static final Pattern INDIA_OR_REMOTE = Pattern.compile(
-            "(?<![a-z])(india|bengaluru|bangalore|hyderabad|pune|chennai|mumbai|delhi|gurgaon|gurugram|noida|kolkata"
-                    + "|ahmedabad|remote|anywhere|worldwide)(?![a-z])|\\bIN\\b",
-            Pattern.CASE_INSENSITIVE);
+    /**
+     * Remote, anywhere or worldwide, as a whole word. India and its cities come from {@link CatchUp#isIndian},
+     * so the validator counts what production counts (issue #171): not the word "in", nor Indiana's "IN".
+     */
+    private static final Pattern REMOTE_OR_WORLDWIDE = Pattern.compile(
+            "(?<![a-z])(remote|anywhere|worldwide)(?![a-z])", Pattern.CASE_INSENSITIVE);
 
     static boolean indiaOrRemote(String location) {
-        return location != null && INDIA_OR_REMOTE.matcher(location).find();
+        return CatchUp.isIndian(location)
+                || (location != null && REMOTE_OR_WORLDWIDE.matcher(location).find());
     }
 
     private final JobSources sources;

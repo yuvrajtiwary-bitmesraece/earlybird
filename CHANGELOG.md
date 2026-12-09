@@ -138,6 +138,8 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
 
 ### Fixed
+- `--validate-boards` no longer counts the word "in" or Indiana's "IN" as India, and counts every city EarlyBird
+  knows, as production does ([#171](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/171)).
 - A job list whose connection breaks while it is being read is retried as a network error, instead of failing
   that board's check at once as "unreadable JSON"
   ([#213](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/213)).

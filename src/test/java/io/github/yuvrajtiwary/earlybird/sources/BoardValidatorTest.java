@@ -74,4 +74,23 @@ class BoardValidatorTest {
         assertThat(BoardValidator.indiaOrRemote("Indianapolis")).isFalse();
         assertThat(BoardValidator.indiaOrRemote(null)).isFalse();
     }
+
+    /**
+     * Issue #171: the old case-insensitive {@code \bIN\b} rule treated English "in" and Indiana's state code as
+     * India. Production already uses {@code CatchUp.isIndian}; the validator should too.
+     */
+    @Test
+    void doesNotCountEnglishInOrIndianaAsIndia() {
+        assertThat(BoardValidator.indiaOrRemote("Toronto (in-office)")).isFalse();
+        assertThat(BoardValidator.indiaOrRemote("Work in office, London")).isFalse();
+        assertThat(BoardValidator.indiaOrRemote("Indianapolis, IN")).isFalse();
+    }
+
+    @Test
+    void countsIndiaCitiesAndRemoteLikeProduction() {
+        assertThat(BoardValidator.indiaOrRemote("Pune, IN")).isTrue();
+        assertThat(BoardValidator.indiaOrRemote("India_Gurgaon")).isTrue();
+        assertThat(BoardValidator.indiaOrRemote("Lucknow")).isTrue();
+        assertThat(BoardValidator.indiaOrRemote("Remote - Anywhere")).isTrue();
+    }
 }
