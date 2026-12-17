@@ -5,7 +5,7 @@ import java.util.concurrent.CompletableFuture;
 /**
  * How modules talk to each other. Kafka in production ({@code EVENT_BUS=kafka}, Block 5); an in-process
  * bus for local development ({@code EVENT_BUS=memory}). Modules only see this interface, which is what
- * lets the same code run as one container on Render or as separate deployments in Kubernetes.
+ * lets the same code run as one container, as on Render, or as a separate deployment per role.
  */
 public interface EventBus {
 

@@ -136,6 +136,9 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   words in headings use the same font and size as the rest. The "watching N job boards" pill is gone
   ([#98](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/98),
   [#106](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/106)).
+- The README, the spec and the interview notes say what exists today: about 1,200 companies, quiet boards checked
+  every 9 to 45 minutes, keyword rules next to Gemini, and Kubernetes, Helm and Terraform as planned, not built
+  ([#217](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/217)).
 
 ### Fixed
 - `--validate-boards` no longer counts the word "in" or Indiana's "IN" as India, and counts every city EarlyBird
