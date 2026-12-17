@@ -9,18 +9,18 @@ EarlyBird sends you a Telegram alert within minutes of a matching job going live
 
 **Sibling project:** [Fledgling](https://github.com/yuvrajtiwary-bitmesraece/fledgling) helps with the next step: free AI mock interviews tailored to the role and your resume, with scored feedback on every answer. EarlyBird finds the job, and Fledgling gets you ready for its interview.
 
-> **Status:** live. Try the bot [@EarlyBirdJobsBot](https://t.me/EarlyBirdJobsBot) and the website <https://earlybirdjobs.netlify.app>, which run on Render's free tier (Netlify proxies that address to the app on Render; see [`deploy/netlify/`](deploy/netlify/README.md)) and watch over 600 companies that hire in India, remotely or abroad. What changed in each version is in [CHANGELOG.md](CHANGELOG.md) and the [releases](https://github.com/yuvrajtiwary-bitmesraece/earlybird/releases). The full design is in [docs/earlybird-spec.md](docs/earlybird-spec.md); design decisions and trade-offs are in [docs/interview-notes.md](docs/interview-notes.md).
+> **Status:** live. Try the bot [@EarlyBirdJobsBot](https://t.me/EarlyBirdJobsBot) and the website <https://earlybirdjobs.netlify.app>, which run on Render's free tier (Netlify proxies that address to the app on Render; see [`deploy/netlify/`](deploy/netlify/README.md)) and watch about 1,200 companies that hire in India, remotely or abroad. What changed in each version is in [CHANGELOG.md](CHANGELOG.md) and the [releases](https://github.com/yuvrajtiwary-bitmesraece/earlybird/releases). The full design is in [docs/earlybird-spec.md](docs/earlybird-spec.md); design decisions and trade-offs are in [docs/interview-notes.md](docs/interview-notes.md).
 
 ## How it works
 
-1. **Poll:** EarlyBird checks over 1,200 companies' Greenhouse, Lever, Ashby, Keka, Workday, Eightfold, Oracle Recruiting Cloud and Zoho Recruit job boards for new postings. Boards that post fresher tech jobs come first, then boards that recently posted an India or remote tech job, every 3 to 6 minutes; the rest every 9 to 30 minutes, within an hourly budget that keeps the app inside Render's free bandwidth (see [Scheduling](#scheduling-and-maintenance)).
-2. **Tag:** Gemini reads each new posting and extracts role, seniority, years of experience, location, work mode and skills.
+1. **Poll:** EarlyBird checks about 1,200 companies' Greenhouse, Lever, Ashby, Keka, Workday, Eightfold, Oracle Recruiting Cloud and Zoho Recruit job boards for new postings. Boards that post fresher tech jobs come first, then boards that recently posted an India or remote tech job, every 3 to 6 minutes; the rest every 9 to 45 minutes, within an hourly budget that keeps the app inside Render's free bandwidth (see [Scheduling](#scheduling-and-maintenance)).
+2. **Tag:** each new posting gets its role, seniority, years of experience, location, work mode and skills. Gemini reads the ones that look like tech jobs in India or remote; keyword rules tag the others, and take over for all of them when Gemini is unavailable or the day's calls are used up.
 3. **Match:** each posting is scored against every user's roles, locations, experience and skills.
 4. **Alert:** good matches go out on Telegram at once, with **Apply** and feedback buttons; the rest arrive in a daily digest at 20:00 IST. On a day with nothing for the digest, a short note says how many new postings were checked, so a quiet day doesn't look like a stopped bot.
 
 ## Architecture
 
-One Spring Boot app whose modules talk only through an `EventBus` interface. `EARLYBIRD_ROLES` decides which modules a process runs: on Render all of them run in one container; in Kubernetes each role is its own Deployment, with no code change.
+One Spring Boot app whose modules talk only through an `EventBus` interface. `EARLYBIRD_ROLES` decides which modules a process runs: on Render all of them run in one container. The same image could run each role as its own deployment, with no code change; that isn't set up.
 
 ```mermaid
 flowchart LR
