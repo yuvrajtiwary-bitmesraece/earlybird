@@ -88,7 +88,7 @@ Hard constraints:
 One Spring Boot app, one Docker image. The modules talk through an `EventBus` interface (Kafka in production). The `EARLYBIRD_ROLES` environment variable decides which modules run in a process: `web`, `bot`, `poller`, `enricher`, `matcher`, `notifier`, `scheduler`.
 
 - On Render, all roles run in one container.
-- In the Helm chart, each role is its own Deployment, which turns it into microservices with no code change.
+- In the Helm chart, each role is its own Deployment, which turns it into microservices with no code change. *Planned, not built (see section 10).*
 - Implement this with a custom conditional annotation (for example `@ConditionalOnRole("poller")`) on configuration classes.
 
 ```mermaid
@@ -413,9 +413,9 @@ Rules:
 | IDs | UUID v7 (small library) | Time-ordered primary keys |
 | Tests | JUnit, AssertJ, Mockito, Testcontainers, WireMock, Awaitility, JaCoCo | Versions managed by Spring Boot where possible |
 | Observability | Actuator, Micrometer (Prometheus endpoint; optional OTLP push to Grafana Cloud), structured JSON logs | |
-| Containers | Docker, docker-compose | Proven in CI |
-| Orchestration | Helm chart | Tested on a throwaway kind cluster in CI |
-| Infrastructure as code | Terraform for Oracle Cloud | Validated in CI; not applied yet |
+| Containers | Docker | Proven in CI; docker-compose was planned, not built |
+| Orchestration | Helm chart | Planned, not built |
+| Infrastructure as code | Terraform for Oracle Cloud | Planned, not built |
 | CI/CD | GitHub Actions, GitHub Container Registry, Render | |
 
 Settings:
@@ -549,6 +549,8 @@ earlybird/
 ---
 
 ## 10. Docker, Kubernetes, Terraform and CI/CD
+
+*Status on 2026-12-17 (issue #217): the Docker image, `ci.yml`, `deploy.yml` and `discover.yml` exist. The docker-compose file, the Helm chart, the kind cluster test, the Terraform files and the `e2e`, `k8s`, `terraform`, `codeql` and `loadtest` workflows below were planned and have not been built.*
 
 **Dockerfile**
 - Multi-stage. Build stage: `eclipse-temurin:25-jdk` with the Maven wrapper and cached dependencies. Extract the Spring Boot layers. *Changed on 2026-12-02 (issue #153): the jar is built before the image, outside Docker, by the CI or deploy step with `setup-java`'s Maven cache, and the image only extracts its layers. Building it inside Docker downloaded every dependency from Maven Central again on each GitHub runner, and Central's rate limits turned CI and deploys red (issue #49). Logging in to ghcr.io is retried, since it sometimes drops the connection.*

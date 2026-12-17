@@ -2,6 +2,8 @@
 
 One section per build block: what was built, why, the alternatives, what breaks first under load, and likely interview questions.
 
+*Each section describes the project on the date in its heading, so some numbers and details have changed since; the [README](../README.md) and [CHANGELOG](../CHANGELOG.md) are current. The Helm chart, Kubernetes and Terraform setup mentioned here were planned and have not been built.*
+
 ---
 
 ## Block 0 — Accounts, keys and repo (2026-11-24)
