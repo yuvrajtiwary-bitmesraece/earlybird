@@ -13,6 +13,7 @@ import static org.awaitility.Awaitility.await;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
+import io.github.yuvrajtiwary.earlybird.enrich.GeminiClient;
 import io.github.yuvrajtiwary.earlybird.persistence.BotSessionRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.Profile;
 import io.github.yuvrajtiwary.earlybird.persistence.ProfileRepository;
@@ -27,12 +28,14 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * The bot end to end, driven exactly as Telegram drives it in production: updates POSTed to the webhook.
@@ -49,6 +52,7 @@ class BotIT {
     @Autowired UserRepository users;
     @Autowired ProfileRepository profiles;
     @Autowired BotSessionRepository sessions;
+    @Autowired GeminiClient gemini;
     @Value("${local.server.port}") int port;
 
     private final long telegramUserId = IDS.incrementAndGet();
@@ -63,6 +67,16 @@ class BotIT {
         fake.stubFor(post(urlPathMatching("/bot[^/]+/(getMyDescription|getMyShortDescription)"))
                 .willReturn(okJson("{\"ok\": true, \"result\": {\"description\": \"\", \"short_description\": \"\"}}")));
         fake.stubFor(post(urlPathMatching(GEMINI)).willReturn(okJson(Fixtures.read("gemini/resume-response.json"))));
+    }
+
+    /**
+     * Every integration test shares this client. One that ran before may have failed a Gemini call, which pauses the
+     * client for minutes: resumes sent here would then be refused unsent, and these tests would time out.
+     */
+    @BeforeEach
+    void endAnyGeminiPause() {
+        ReflectionTestUtils.setField(gemini, "pausedUntil", Instant.MIN);
+        ReflectionTestUtils.setField(gemini, "strikes", 0);
     }
 
     // ------------------------------------------------------------------------------------------ tests
