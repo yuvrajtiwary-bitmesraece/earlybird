@@ -5,6 +5,7 @@ import io.github.yuvrajtiwary.earlybird.config.EarlyBirdProperties;
 import io.github.yuvrajtiwary.earlybird.config.Role;
 import io.github.yuvrajtiwary.earlybird.persistence.BoardRepository;
 import io.github.yuvrajtiwary.earlybird.sources.SeedBoards.SeedBoard;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -26,8 +27,8 @@ class SourcesConfig {
     private static final Logger log = LoggerFactory.getLogger(SourcesConfig.class);
 
     @Bean
-    SourceHttp sourceHttp(EarlyBirdProperties properties) {
-        return new SourceHttp(SourceHttp.userAgent(properties.publicBaseUrl().toString()));
+    SourceHttp sourceHttp(EarlyBirdProperties properties, MeterRegistry meters) {
+        return new SourceHttp(SourceHttp.userAgent(properties.publicBaseUrl().toString()), meters);
     }
 
     @Bean

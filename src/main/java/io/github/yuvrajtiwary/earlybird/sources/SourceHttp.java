@@ -1,6 +1,8 @@
 package io.github.yuvrajtiwary.earlybird.sources;
 
 import io.github.yuvrajtiwary.earlybird.sources.SourceException.Kind;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.composite.CompositeMeterRegistry;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,6 +42,9 @@ import tools.jackson.core.exc.JacksonIOException;
  *   <li>5xx and network errors are retried twice within the tick; 404 and 429 are not.
  *   <li>Bodies over {@value #MAX_BODY_BYTES} bytes are rejected, so a broken endpoint can't exhaust memory.
  *   <li>No cookies, except from {@link #withCookies()}, for sites that expect a session (Eightfold, issue #118).
+ *   <li>Every request is counted as {@code earlybird.source.calls}, by platform (the host's last two labels, so
+ *       all Workday tenants count as {@code myworkdayjobs.com}) and outcome, so the outbound traffic each platform
+ *       costs can be read off {@code /actuator/prometheus}.
  * </ul>
  */
 public final class SourceHttp {
@@ -65,17 +70,29 @@ public final class SourceHttp {
     private final Duration readTimeout;
     private final List<Duration> retryBackoff;
     private final Map<String, Semaphore> permitsByHost = new ConcurrentHashMap<>();
+    private final MeterRegistry meters;
 
+    /** A client whose calls are counted nowhere, for the command-line tools. */
     public SourceHttp(String userAgent) {
-        this(userAgent, Duration.ofSeconds(5), Duration.ofSeconds(20), List.of(Duration.ofSeconds(1), Duration.ofSeconds(3)));
+        this(userAgent, new CompositeMeterRegistry());
+    }
+
+    public SourceHttp(String userAgent, MeterRegistry meters) {
+        this(userAgent, Duration.ofSeconds(5), Duration.ofSeconds(20), List.of(Duration.ofSeconds(1), Duration.ofSeconds(3)),
+                null, meters);
     }
 
     SourceHttp(String userAgent, Duration connectTimeout, Duration readTimeout, List<Duration> retryBackoff) {
-        this(userAgent, connectTimeout, readTimeout, retryBackoff, null);
+        this(userAgent, connectTimeout, readTimeout, retryBackoff, null, new CompositeMeterRegistry());
+    }
+
+    SourceHttp(String userAgent, Duration connectTimeout, Duration readTimeout, List<Duration> retryBackoff,
+            MeterRegistry meters) {
+        this(userAgent, connectTimeout, readTimeout, retryBackoff, null, meters);
     }
 
     private SourceHttp(String userAgent, Duration connectTimeout, Duration readTimeout, List<Duration> retryBackoff,
-            CookieHandler cookies) {
+            CookieHandler cookies, MeterRegistry meters) {
         HttpClient.Builder builder = HttpClient.newBuilder()
                 .connectTimeout(connectTimeout)
                 .followRedirects(HttpClient.Redirect.NORMAL);
@@ -94,15 +111,18 @@ public final class SourceHttp {
         this.connectTimeout = connectTimeout;
         this.readTimeout = readTimeout;
         this.retryBackoff = List.copyOf(retryBackoff);
+        this.meters = meters;
     }
 
     /**
      * A client like this one that keeps the cookies sites set, in memory, and sends them back to the same site, as a
      * browser would. For career sites that expect a session: Microsoft's answered a first request without its cookie
-     * with 429 (issue #118). Its own per-host limits apply, separate from this client's.
+     * with 429 (issue #118). Its own per-host limits apply, separate from this client's; its calls are counted in
+     * the same registry.
      */
     public SourceHttp withCookies() {
-        return new SourceHttp(userAgent, connectTimeout, readTimeout, retryBackoff, new CookieManager(null, SAME_SITE));
+        return new SourceHttp(userAgent, connectTimeout, readTimeout, retryBackoff, new CookieManager(null, SAME_SITE),
+                meters);
     }
 
     /**
@@ -179,7 +199,43 @@ public final class SourceHttp {
         }
     }
 
+    /** One request, counted by platform and outcome whatever happens to it. */
     private <T> Result<T> once(URI uri, String etag, String json, BodyReader<T> reader) {
+        String outcome = "error";
+        try {
+            Result<T> result = request(uri, etag, json, reader);
+            outcome = result instanceof Result.NotModified<T> ? "not_modified" : "ok";
+            return result;
+        } catch (SourceException e) {
+            outcome = e.kind().name().toLowerCase(Locale.ROOT);
+            throw e;
+        } finally {
+            meters.counter("earlybird.source.calls", "platform", platformOf(uri.getHost()), "outcome", outcome)
+                    .increment();
+        }
+    }
+
+    /**
+     * The platform a host belongs to, for counting: its last two labels, lower case ({@code acme.wd5.myworkdayjobs.com}
+     * is {@code myworkdayjobs.com}). A dotless host or an IP address counts as itself.
+     */
+    static String platformOf(String host) {
+        if (host == null || host.isBlank()) {
+            return "unknown";
+        }
+        String h = host.toLowerCase(Locale.ROOT);
+        if (h.startsWith("[") || h.chars().allMatch(c -> c == '.' || Character.isDigit(c))) {
+            return h;
+        }
+        int last = h.lastIndexOf('.');
+        if (last <= 0) {
+            return h;
+        }
+        int previous = h.lastIndexOf('.', last - 1);
+        return previous < 0 ? h : h.substring(previous + 1);
+    }
+
+    private <T> Result<T> request(URI uri, String etag, String json, BodyReader<T> reader) {
         try {
             RestClient.RequestBodySpec spec = client.method(json == null ? HttpMethod.GET : HttpMethod.POST).uri(uri);
             if (json != null) {
