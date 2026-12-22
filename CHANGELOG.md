@@ -158,6 +158,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   off. The pages and descriptions already read are now kept and the next check goes on from there. Workday calls
   also slow down after a 429 and speed up again as Workday keeps answering, a tick checks one Workday board at a
   time, and 429s alone no longer turn a board off (which closed all its jobs) ([#226](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/226)).
+- A deploy or crash in the middle of a tick no longer stops every board check for 10 minutes. The cut-short
+  tick's lock is now given back as soon as shutdown starts, even right after a Redis blip, and the tick's lock
+  lasts 3 minutes and is renewed while the tick runs, so a process that dies without giving it back blocks
+  ticks for 3 minutes at most ([#228](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/228)).
 - `--validate-boards` no longer counts the word "in" or Indiana's "IN" as India, and counts every city EarlyBird
   knows, as production does ([#171](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/171)).
 - A job list whose connection breaks while it is being read is retried as a network error, instead of failing

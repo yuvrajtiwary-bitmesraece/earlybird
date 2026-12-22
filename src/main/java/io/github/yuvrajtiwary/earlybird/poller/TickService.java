@@ -55,7 +55,7 @@ public class TickService {
     /**
      * Issue #149: after this long a tick starts no new board checks; those it didn't reach stay due and go first next
      * tick. Normal ticks take about 35 s, but new boards' first checks (a whole list plus a call per recent job, at
-     * Workday's one call a second) could otherwise run a tick past its 10-minute lock and overlap the next.
+     * Workday's one call a second) could otherwise run a tick on into the next ones' turns.
      */
     static final Duration TIME_BUDGET = Duration.ofSeconds(150);
     /**
@@ -102,7 +102,7 @@ public class TickService {
         Instant started = clock.instant();
         Timer.Sample timer = Timer.start(meters);
         long tickId = ticks.start(started);
-        // A tick takes under a minute and the tick lock lasts 10, so one still running after that is an orphan.
+        // A tick stops starting board checks after TIME_BUDGET, so one still running after 10 minutes is an orphan.
         int orphans = ticks.failOrphans(started.minus(ORPHANED_AFTER), started);
         if (orphans > 0) {
             log.warn("Marked {} tick(s) that never finished as failed: the process stopped mid-tick", orphans);

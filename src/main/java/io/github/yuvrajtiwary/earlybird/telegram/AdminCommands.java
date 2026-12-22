@@ -7,6 +7,7 @@ import io.github.yuvrajtiwary.earlybird.enrich.GeminiBudget;
 import io.github.yuvrajtiwary.earlybird.events.KafkaMonitor;
 import io.github.yuvrajtiwary.earlybird.ops.DistributedLock;
 import io.github.yuvrajtiwary.earlybird.ops.InternalJobs;
+import io.github.yuvrajtiwary.earlybird.ops.LeaseKeeper;
 import io.github.yuvrajtiwary.earlybird.persistence.OpsStatsRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.TickRepository;
 import io.github.yuvrajtiwary.earlybird.poller.TickService;
@@ -139,7 +140,9 @@ class AdminCommands {
             throw e;
         }
         Thread.ofVirtual().name("admin-tick").start(() -> {
-            try (var held = handle.get()) {
+            // Issue #228: the tick's lease is short and renewed while it runs, as for QStash's ticks.
+            try (var held = handle.get();
+                    var lease = LeaseKeeper.keep("tick", held, InternalJobs.Job.TICK.lease())) {
                 TickService.TickSummary s = tickService.runTick();
                 api.sendMessage(chatId, "✅ Tick #" + s.tickId() + ": " + s.boardsChecked() + " boards ("
                         + s.boardsUnchanged() + " unchanged, " + s.boardsFailed() + " failed), " + s.newPostings()

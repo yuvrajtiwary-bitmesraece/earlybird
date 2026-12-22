@@ -215,4 +215,28 @@ class RedisIT {
         again.get().close();
         assertThat(fallback.calls).as("Redis was up, so the database was never asked").isZero();
     }
+
+    /** Issue #228: the owner renews its lease; a holder whose lock was taken over can't touch the new owner's. */
+    @Test
+    void onlyTheOwnerRenewsTheLease() {
+        var none = new io.github.yuvrajtiwary.earlybird.ops.DistributedLock() {
+            @Override
+            public java.util.Optional<Handle> tryAcquire(String name, Duration ttl) {
+                return java.util.Optional.empty();
+            }
+        };
+        var one = new io.github.yuvrajtiwary.earlybird.ops.RedisLock(redis, guard, none);
+        var two = new io.github.yuvrajtiwary.earlybird.ops.RedisLock(redis, guard, none);
+        String key = guard.key("lock:renewed");
+
+        var held = one.tryAcquire("renewed", Duration.ofSeconds(30)).orElseThrow();
+        held.extend(Duration.ofMinutes(3));
+        assertThat(redis.getExpire(key)).as("renewed to 3 minutes").isBetween(150L, 180L);
+
+        held.close();
+        var taken = two.tryAcquire("renewed", Duration.ofSeconds(30)).orElseThrow();
+        held.extend(Duration.ofMinutes(3)); // the old holder, too late
+        assertThat(redis.getExpire(key)).as("the new owner's lease is untouched").isBetween(1L, 30L);
+        taken.close();
+    }
 }

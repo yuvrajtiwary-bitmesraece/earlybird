@@ -31,6 +31,24 @@ class RedisGuardTest {
         assertThat(sent).hasValue(6);
     }
 
+    /**
+     * Issue #228: after a blip, the guard skips Redis for 30 s. A lock release skipped then kept the tick lock for its
+     * lease, so releases try anyway; the day's budget still holds.
+     */
+    @Test
+    void aLockReleaseIsTriedEvenWhileRedisCoolsDownButNotPastTheBudget() {
+        assertThat(guard.call(1, () -> {
+            throw new IllegalStateException("connection reset");
+        })).isEmpty();
+        assertThat(guard.coolingDown()).isTrue();
+
+        assertThat(guard.call(1, sent::incrementAndGet)).as("cooling down").isEmpty();
+        assertThat(guard.callEvenIfCoolingDown(1, sent::incrementAndGet)).contains(1);
+        assertThat(guard.callEvenIfCoolingDown(3, sent::incrementAndGet)).contains(2); // 5 of 5 used
+        assertThat(guard.callEvenIfCoolingDown(1, sent::incrementAndGet)).as("past the budget").isEmpty();
+        assertThat(sent).hasValue(2);
+    }
+
     @Test
     void theProductionBudgetFitsUpstashsFreeMonth() {
         assertThat(RedisGuard.DAILY_BUDGET * 31).isLessThanOrEqualTo(500_000);

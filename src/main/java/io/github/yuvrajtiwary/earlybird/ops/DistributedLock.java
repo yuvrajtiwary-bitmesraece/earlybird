@@ -23,5 +23,14 @@ public interface DistributedLock {
     interface Handle extends AutoCloseable {
         @Override
         void close();
+
+        /**
+         * Issue #228: restarts the lease, {@code ttl} from now, if this caller still owns the lock. A run renews its
+         * lock while it lasts, so the lease can be short and a holder that dies without releasing (killed, crashed)
+         * blocks the next run for minutes, not the length of the longest run. Locks without a lease ignore it.
+         */
+        default void extend(Duration ttl) {
+            // no lease to extend
+        }
     }
 }

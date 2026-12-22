@@ -13,6 +13,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.SmartLifecycle;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 
 /**
  * The three timed jobs (spec 3.3), each behind its own lock so a run that's still going makes the next one skip
@@ -27,6 +31,13 @@ import org.springframework.context.SmartLifecycle;
  * <p>Issue #207: the release happens in {@link #stop()}, a lifecycle phase that comes after the web server stops
  * and before Redis's connection factory does. Releasing in {@code destroy()} came too late: Lettuce is a lifecycle
  * bean, already stopped by then, so the Redis release failed quietly and the lock stayed for its lease.
+ *
+ * <p>Issue #228: even {@link #stop()} came too late once. A deploy stopped an instance 28 s into a tick, and the
+ * process was killed before shutdown got past the Kafka consumers, so the next instance skipped ticks for 10 minutes.
+ * The locks are now given back when the context starts closing ({@link #onClose()}), first of all listeners, while
+ * everything is still connected; {@link #stop()} and {@link #destroy()} stay as backstops. And each run renews its
+ * lease while it lasts ({@link LeaseKeeper}), so the tick's lease is 3 minutes, and a holder that dies without
+ * releasing blocks ticks for at most that long.
  */
 public class InternalJobs implements SmartLifecycle, DisposableBean {
 
@@ -36,8 +47,11 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
     private static final Logger log = LoggerFactory.getLogger(InternalJobs.class);
 
     public enum Job {
-        /** Lease longer than any tick (~1 min), in case a holder dies without releasing. */
-        TICK(Duration.ofMinutes(10)),
+        /**
+         * Renewed every minute while a tick runs (issue #228), so a holder that dies without releasing blocks ticks
+         * for 3 minutes at most: the next QStash call after that runs. Was 10, which cost 3 ticks after such a death.
+         */
+        TICK(Duration.ofMinutes(3)),
         DIGEST(Duration.ofMinutes(30)),
         MAINTENANCE(Duration.ofMinutes(30));
 
@@ -80,14 +94,24 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
     private final ObjectProvider<MaintenanceService> maintenance;
     /** The locks held by runs still going, released at shutdown. */
     private final Set<DistributedLock.Handle> held = ConcurrentHashMap.newKeySet();
+    /** How often a run renews its lease: a third of it, or sooner in tests. */
+    private final Duration renewEvery;
     private volatile boolean running;
+    /** Set when shutdown begins: no new runs from then on. */
+    private volatile boolean closing;
 
     public InternalJobs(DistributedLock lock, ObjectProvider<TickService> ticks, ObjectProvider<DigestService> digests,
             ObjectProvider<MaintenanceService> maintenance) {
+        this(lock, ticks, digests, maintenance, null);
+    }
+
+    InternalJobs(DistributedLock lock, ObjectProvider<TickService> ticks, ObjectProvider<DigestService> digests,
+            ObjectProvider<MaintenanceService> maintenance, Duration renewEvery) {
         this.lock = lock;
         this.ticks = ticks;
         this.digests = digests;
         this.maintenance = maintenance;
+        this.renewEvery = renewEvery;
     }
 
     /** Takes the lock and runs the job on a background thread, so the HTTP caller gets its 202 at once. */
@@ -96,9 +120,8 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
         if (work == null) {
             return Start.NOT_HERE;
         }
-        Optional<DistributedLock.Handle> handle = lock.tryAcquire(job.lockName(), job.lease());
+        Optional<DistributedLock.Handle> handle = take(job);
         if (handle.isEmpty()) {
-            log.info("{} skipped: the previous run is still going", job.lockName());
             return Start.SKIPPED;
         }
         Thread.ofVirtual().name("job-" + job.lockName()).start(() -> run(job, work, handle.get()));
@@ -111,19 +134,44 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
         if (work == null) {
             return Start.NOT_HERE;
         }
-        Optional<DistributedLock.Handle> handle = lock.tryAcquire(job.lockName(), job.lease());
+        Optional<DistributedLock.Handle> handle = take(job);
         if (handle.isEmpty()) {
-            log.info("{} skipped: the previous run is still going", job.lockName());
             return Start.SKIPPED;
         }
         run(job, work, handle.get());
         return Start.STARTED;
     }
 
-    private void run(Job job, Runnable work, DistributedLock.Handle lockHandle) {
-        DistributedLock.Handle handle = onceOnly(lockHandle);
+    /**
+     * Takes the job's lock and registers it for release at shutdown before any run starts, so a shutdown can't miss
+     * it. Empty if another run holds it, or once shutdown has begun (issue #228): a run started on a closing instance
+     * would hold the lock the next instance needs.
+     */
+    private Optional<DistributedLock.Handle> take(Job job) {
+        if (closing) {
+            log.info("{} skipped: shutting down", job.lockName());
+            return Optional.empty();
+        }
+        Optional<DistributedLock.Handle> taken = lock.tryAcquire(job.lockName(), job.lease());
+        if (taken.isEmpty()) {
+            log.info("{} skipped: the previous run is still going", job.lockName());
+            return Optional.empty();
+        }
+        DistributedLock.Handle handle = onceOnly(taken.get());
         held.add(handle);
-        try (handle) {
+        if (closing) { // shutdown began meanwhile; its release may have missed this one
+            held.remove(handle);
+            handle.close();
+            log.info("{} skipped: shutting down", job.lockName());
+            return Optional.empty();
+        }
+        return Optional.of(handle);
+    }
+
+    private void run(Job job, Runnable work, DistributedLock.Handle handle) {
+        // Closed in reverse order: renewing stops before the lock is given back.
+        Duration every = renewEvery != null ? renewEvery : LeaseKeeper.renewalOf(job.lease());
+        try (handle; var lease = LeaseKeeper.keep(job.lockName(), handle, job.lease(), every)) {
             work.run();
         } catch (RuntimeException e) {
             log.error("{} failed", job.lockName(), e);
@@ -132,12 +180,25 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
         }
     }
 
-    /** A handle released at most once, whether the run ends first or the app shuts down first. */
+    /**
+     * A handle released at most once, whether the run ends first or the app shuts down first, and never renewed after
+     * that: the lock may be someone else's by then.
+     */
     private static DistributedLock.Handle onceOnly(DistributedLock.Handle handle) {
         AtomicBoolean released = new AtomicBoolean();
-        return () -> {
-            if (released.compareAndSet(false, true)) {
-                handle.close();
+        return new DistributedLock.Handle() {
+            @Override
+            public void close() {
+                if (released.compareAndSet(false, true)) {
+                    handle.close();
+                }
+            }
+
+            @Override
+            public void extend(Duration ttl) {
+                if (!released.get()) {
+                    handle.extend(ttl);
+                }
             }
         };
     }
@@ -148,8 +209,21 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
     }
 
     /**
-     * Shutdown: releases the locks of runs still going, so the next instance doesn't wait out their lease. Runs while
-     * Redis and the database are still connected (see {@link #PHASE}).
+     * Issue #228: the first thing shutdown does, before any lifecycle stops: starts no new runs (the web server still
+     * takes requests for a while) and gives back the locks of runs still going. A run cut short this way may go on for
+     * the seconds the process has left; the next instance's run overlapping it only re-checks boards. Later backstops
+     * find nothing left to release.
+     */
+    @EventListener(ContextClosedEvent.class)
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    public void onClose() {
+        closing = true;
+        releaseHeld();
+    }
+
+    /**
+     * A backstop for {@link #onClose()}: releases the locks of runs still going, so the next instance doesn't wait out
+     * their lease. Runs while Redis and the database are still connected (see {@link #PHASE}).
      */
     @Override
     public void stop() {
