@@ -328,4 +328,24 @@ class AdminCommandsTest {
         when(provider.getIfAvailable()).thenReturn(bean);
         return provider;
     }
+
+    /** Issue #243: /status shows the month's bandwidth against Render's allowance, and what it does to the wait. */
+    @Test
+    void statusShowsTheMonthsBandwidth() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        StringBuilder none = new StringBuilder();
+        AdminCommands.appendBandwidth(none, registry);
+        assertThat(none).as("no governor, no line").isEmpty();
+
+        Gauge.builder("earlybird.egress.month.bytes", () -> 4_612_000_000L).register(registry);
+        Gauge.builder("earlybird.egress.allowance.bytes", () -> 5_000_000_000L).register(registry);
+        Gauge.builder("earlybird.egress.measured.bytes.per.hour", () -> 1_640_000).register(registry);
+        Gauge.builder("earlybird.egress.allowed.bytes.per.hour", () -> 1_580_000).register(registry);
+        Gauge.builder("earlybird.poller.expected.delay.seconds", () -> 5_400).register(registry);
+        StringBuilder text = new StringBuilder();
+        AdminCommands.appendBandwidth(text, registry);
+
+        assertThat(text).hasToString("<b>Bandwidth:</b> 4.61 of 5.00 GB this month · 1.6 MB/h now, 1.6 MB/h allowed"
+                + " · a wanted job waits ~90 min\n");
+    }
 }

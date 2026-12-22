@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,8 +85,44 @@ class AdminCommands {
         RedisGuard guard = redis.getIfAvailable();
         text.append("<b>Redis:</b> ").append(guard == null ? "not configured (in-memory fallbacks)"
                 : guard.coolingDown() ? "unreachable, using fallbacks" : "OK").append("\n");
-        metrics.ifAvailable(registry -> appendProcessHealth(text, registry));
+        metrics.ifAvailable(registry -> {
+            appendProcessHealth(text, registry);
+            appendBandwidth(text, registry);
+        });
         api.sendMessage(chatId, text.toString(), null);
+    }
+
+    /**
+     * Issue #243: the month's outbound traffic against Render's allowance, the rate the governor measures, and how long
+     * a wanted job waits under the current check plan. Nothing until the governor has run once.
+     */
+    static void appendBandwidth(StringBuilder text, MeterRegistry registry) {
+        double used = gauge(registry, "earlybird.egress.month.bytes");
+        double allowance = gauge(registry, "earlybird.egress.allowance.bytes");
+        if (!(used >= 0) || !(allowance > 0)) {
+            return;
+        }
+        text.append("<b>Bandwidth:</b> ")
+                .append(String.format(Locale.ROOT, "%.2f of %.2f GB this month", used / 1e9, allowance / 1e9));
+        if (gauge(registry, "earlybird.egress.estimated") == 1) {
+            text.append(" (estimated: no network counter)");
+        }
+        double measured = gauge(registry, "earlybird.egress.measured.bytes.per.hour");
+        double allowed = gauge(registry, "earlybird.egress.allowed.bytes.per.hour");
+        if (measured >= 0 && allowed >= 0) {
+            text.append(String.format(Locale.ROOT, " · %.1f MB/h now, %.1f MB/h allowed", measured / 1e6,
+                    allowed / 1e6));
+        }
+        double delay = gauge(registry, "earlybird.poller.expected.delay.seconds");
+        if (delay > 0) {
+            text.append(" · a wanted job waits ~").append(Math.round(delay / 60)).append(" min");
+        }
+        text.append("\n");
+    }
+
+    private static double gauge(MeterRegistry registry, String name) {
+        var gauge = registry.find(name).gauge();
+        return gauge == null ? Double.NaN : gauge.value();
     }
 
     private static void appendProcessHealth(StringBuilder text, MeterRegistry registry) {
