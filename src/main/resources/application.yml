@@ -135,9 +135,12 @@ earlybird:
     # than Render's 5 GB/month outbound allowance. Quiet boards are checked less often, within the hourly budget.
     adaptive: ${ADAPTIVE_SCHEDULING:true}
     checks-per-hour: ${POLLER_CHECKS_PER_HOUR:3000}
-    # The longest a board waits between checks (issue #233). ~1,200 boards at 45 minutes are ~1,600 checks an hour, so
-    # a budget below that needs a longer wait here too.
+    # The longest a board waits between checks while the budget allows it (issues #233 and #243). When checking every
+    # board that often would take over half the budget, boards that rarely post a wanted job wait longer (up to 6 h).
     max-interval-minutes: ${POLLER_MAX_INTERVAL_MINUTES:45}
+    # Issue #243: Render's outbound allowance a month (5 GB on the free plan; past it, the service stops until the next
+    # month). The bandwidth governor fits the month's board checks to what's left. 0 turns it off.
+    egress-monthly-mb: ${EGRESS_MONTHLY_MB:5000}
   alerts:
     default-min-score: ${ALERT_DEFAULT_MIN_SCORE:55}
     default-daily-cap: ${ALERT_DEFAULT_DAILY_CAP:10}

@@ -13,6 +13,7 @@ import io.github.yuvrajtiwary.earlybird.poller.CatchUp;
 import io.github.yuvrajtiwary.earlybird.support.IntegrationTest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,7 @@ class RepositoriesIT {
     @Autowired ProcessedEventRepository processedEvents;
     @Autowired TelegramUpdateRepository telegramUpdates;
     @Autowired TickRepository ticks;
+    @Autowired EgressRepository egress;
 
     private Board newBoard() {
         String token = "board-" + UUID.randomUUID();
@@ -624,6 +626,29 @@ class RepositoriesIT {
         return new PostingTags(posting.id(), role, seniority, null, null, fresherFriendly, EmploymentType.FULL_TIME,
                 WorkMode.HYBRID, RemoteScope.UNKNOWN, List.of(), List.of("IN"), List.of("Java"), "A role.",
                 Tagger.FALLBACK, null, NOW);
+    }
+
+    /**
+     * Issue #243: a month's bytes add up across calls (and restarts); a check budget is kept until a new one is
+     * stored, and the last one stored is found from a later month that has none yet.
+     */
+    @Test
+    void aMonthsBytesAddUpAndTheLastCheckBudgetIsKept() {
+        LocalDate march = LocalDate.parse("2031-03-01"); // far from any month the poller writes
+        LocalDate april = march.plusMonths(1);
+        try {
+            assertThat(egress.add(march.plusDays(16), 1_000, 640.5, NOW))
+                    .isEqualTo(new EgressRepository.Month(march, 1_000, 640.5));
+            assertThat(egress.add(march, 2_500, null, NOW)).isEqualTo(new EgressRepository.Month(march, 3_500, 640.5));
+            assertThat(egress.add(march, -7, 700.0, NOW)).as("never less").extracting(EgressRepository.Month::sentBytes)
+                    .isEqualTo(3_500L);
+            assertThat(egress.add(april, 10, null, NOW)).isEqualTo(new EgressRepository.Month(april, 10, null));
+
+            assertThat(egress.lastCheckBudgetKb()).contains(700.0);
+        } finally {
+            jdbc.sql("delete from egress_months where month in (:months)").param("months", List.of(march, april))
+                    .update();
+        }
     }
 
     /** Issue #18: a board that just turned hot is checked sooner; a failing one keeps its backoff. */
