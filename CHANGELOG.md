@@ -112,6 +112,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   last list didn't have are looked up: about half a megabyte an hour less outbound traffic. Idle Kafka
   consumers ask the brokers about 65% less often (50-second long polls, a heartbeat a minute, metadata every 15
   minutes) ([#243](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/243)).
+- The bandwidth limit counts what Render bills, so the board checks get the bandwidth the month really has left.
+  It counted every byte the container sent, about 1.8 times Render's figure: the IP and TCP headers of ~12,000
+  packets an hour (many of them acknowledgements that carry no data) and Render's own ~840 health checks an hour,
+  which never reach the internet. Both now come off the count, and it stays at or a little above Render's. The Kafka
+  monitor asks the cluster once a minute with one request instead of two every 30 seconds, and idle Kafka consumers
+  wait 2 minutes for events instead of 50 seconds ([#245](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/245)).
 - Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
   each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
   off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an
