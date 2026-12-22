@@ -19,18 +19,28 @@ import io.github.yuvrajtiwary.earlybird.sources.JobSources;
 import io.github.yuvrajtiwary.earlybird.sources.SourceException;
 import io.github.yuvrajtiwary.earlybird.sources.SourceJob;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,6 +68,12 @@ public class BoardChecker {
     private static final long PUBLISH_TIMEOUT_SECONDS = 15;
     private static final String PRODUCER = "poller";
 
+    /**
+     * Issue #222: an unchanged list is still compared with the database in full this often, which also refreshes the
+     * listed jobs' {@code last_seen_at} (kept to within a day, see PostingRepository.SEEN_REFRESH).
+     */
+    static final Duration FULL_COMPARE_EVERY = Duration.ofHours(6);
+
     private final JobSources sources;
     private final BoardRepository boards;
     private final PostingRepository postings;
@@ -65,6 +81,8 @@ public class BoardChecker {
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final MeterRegistry meters;
+    /** Each board's last list as this process applied it (issue #222). Lost on restart, which costs one compare. */
+    private final Map<Long, LastList> lastLists = new ConcurrentHashMap<>();
 
     public BoardChecker(JobSources sources, BoardRepository boards, PostingRepository postings, EventBus bus,
             TransactionTemplate transaction, Clock clock, MeterRegistry meters) {
@@ -78,10 +96,116 @@ public class BoardChecker {
     }
 
     /**
+     * What a board's last applied check left in the database (issue #222). When the next list is the same, the board
+     * row still shows that check, and no open job of the board is counting misses, comparing again would change
+     * nothing: every listed job is stored and open, and none is left out. So only the board's times are written.
+     *
+     * @param ids        fingerprint of the listed external ids, or null when unknown (a 304 after a restart)
+     * @param complete   whether that list was the board's whole list (a partial one closes nothing)
+     * @param settled    no open job of the board is counting misses
+     * @param checkedAt  the check written to the board's last_checked_at and last_success_at
+     * @param comparedAt when the list was last compared with the database in full
+     */
+    record LastList(byte[] ids, boolean complete, boolean settled, Instant checkedAt, Instant comparedAt) {
+
+        /**
+         * The board row shows this check and no other since: no failure, no other process's check. Check times are
+         * whole microseconds, as the database stores them, so the row's times equal ours exactly.
+         */
+        boolean isLatestOf(Board board) {
+            return board.consecutiveFailures() == 0 && checkedAt.equals(board.lastCheckedAt())
+                    && checkedAt.equals(board.lastSuccessAt());
+        }
+
+        LastList checkedAgain(Instant now) {
+            return new LastList(ids, complete, settled, now, comparedAt);
+        }
+    }
+
+    /**
+     * Board writes of one tick that need no transaction of their own (issue #222): unchanged lists, 304s with nothing
+     * to close, and deferrals. {@link #flush} writes them in two statements instead of one per board. If it fails,
+     * those boards are simply due again next tick, and their last lists no longer match, so they're compared in full.
+     */
+    public final class Batch {
+
+        private final Queue<BoardRepository.Answered> answered = new ConcurrentLinkedQueue<>();
+        private final Map<Long, Instant> deferred = new ConcurrentHashMap<>();
+
+        private Batch() {}
+
+        void answered(BoardRepository.Answered check) {
+            answered.add(check);
+        }
+
+        void deferred(long boardId, Instant until) {
+            deferred.put(boardId, until);
+        }
+
+        /** Writes what the checks so far recorded. Never throws: a failure is logged and the boards stay due. */
+        public void flush() {
+            List<BoardRepository.Answered> checks = new ArrayList<>();
+            for (BoardRepository.Answered check; (check = answered.poll()) != null; ) {
+                checks.add(check);
+            }
+            Map<Long, Instant> until = new LinkedHashMap<>();
+            for (Long id : List.copyOf(deferred.keySet())) {
+                Instant at = deferred.remove(id);
+                if (at != null) {
+                    until.put(id, at);
+                }
+            }
+            try {
+                boards.recordAnswered(checks);
+                boards.recordDeferred(until);
+            } catch (RuntimeException e) {
+                log.error("Couldn't write {} checked and {} deferred boards; they're due again next tick", checks.size(),
+                        until.size(), e);
+            }
+        }
+    }
+
+    /** A batch for one tick's checks; {@link Batch#flush()} it when they're done. */
+    public Batch batch() {
+        return new Batch();
+    }
+
+    static byte[] fingerprint(List<String> externalIds) {
+        List<String> sorted = new ArrayList<>(externalIds);
+        Collections.sort(sorted);
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        ByteBuffer length = ByteBuffer.allocate(Integer.BYTES);
+        for (String id : sorted) {
+            byte[] bytes = id.getBytes(StandardCharsets.UTF_8);
+            digest.update(length.clear().putInt(bytes.length).array()); // length first: ids can't run together
+            digest.update(bytes);
+        }
+        return digest.digest();
+    }
+
+    /**
+     * Records a source's failure; true if it turned the board off. Issue #226: a 429 never does. It backs the board
+     * off like any failure, but the limit it met covers every site of the source, not this board.
+     */
+    private boolean recordFailure(Board board, Instant now, String error, SourceException e) {
+        if (e.kind() == SourceException.Kind.RATE_LIMITED) {
+            boards.recordRateLimited(board.id(), now, error);
+            return false;
+        }
+        return boards.recordFailure(board.id(), now, error);
+    }
+
+    /**
      * After recording a failure: if it was the 20th in a row, the board is now off. Issue #114: that goes to the log
      * only. One company's board going quiet is routine, and a Telegram message about it read like EarlyBird failing.
      */
     private void failed(Board board, boolean disabled, String error) {
+        lastLists.remove(board.id()); // the next answer is compared in full
         if (disabled) {
             log.warn(disabledMessage(board, error));
             closeJobsOf(board);
@@ -130,16 +254,30 @@ public class BoardChecker {
      * due again after the pause ends (spread, see {@link #deferredUntil}), with no failure counted: one 429 used to put
      * every board that came due during the pause into backoff, though none of them had done anything wrong.
      */
-    private BoardCheckResult deferred(Board board, Instant now, SourceException e) {
+    private BoardCheckResult deferred(Board board, Instant now, SourceException e, Batch batch) {
         Instant pauseEnds = now.plus(e.retryAfter() == null ? Duration.ZERO : e.retryAfter());
-        boards.recordDeferred(board.id(), deferredUntil(board.id(), pauseEnds));
+        batch.deferred(board.id(), deferredUntil(board.id(), pauseEnds));
         return BoardCheckResult.deferred(board, e.getMessage());
     }
 
+    /** Checks one board and writes everything at once. A tick uses {@link #check(Board, Batch)} instead. */
     public BoardCheckResult check(Board board) {
+        Batch batch = batch();
+        try {
+            return check(board, batch);
+        } finally {
+            batch.flush();
+        }
+    }
+
+    /**
+     * Checks one board. Writes that need no transaction of their own go to {@code batch}, which the caller flushes
+     * once its checks are done (issue #222).
+     */
+    public BoardCheckResult check(Board board, Batch batch) {
         BoardCheckResult result;
         try {
-            result = doCheck(board);
+            result = doCheck(board, batch);
         } catch (RuntimeException e) {
             result = crashed(board, e);
         }
@@ -160,10 +298,15 @@ public class BoardChecker {
         return BoardCheckResult.failed(board, error);
     }
 
-    private BoardCheckResult doCheck(Board board) {
-        Instant now = clock.instant();
+    private BoardCheckResult doCheck(Board board, Batch batch) {
+        // Whole microseconds, as the database stores them, so a board row can be matched to the check that wrote it.
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         boolean baseline = BoardDiffer.isBaselineCheck(board);
         JobSource source = sources.get(board.source());
+        LastList last = lastLists.get(board.id());
+        if (last != null && !last.isLatestOf(board)) {
+            last = null; // the row changed since (a failure, a re-enable, another process): compare in full
+        }
 
         // 1. Fetch. The baseline check asks for descriptions up front (one call), because every job is new.
         FetchResult fetched;
@@ -171,23 +314,41 @@ public class BoardChecker {
             fetched = source.fetch(board.token(), baseline ? null : board.etag(), baseline);
         } catch (SourceException e) {
             if (e.kind() == SourceException.Kind.DEFERRED) {
-                return deferred(board, now, e);
+                return deferred(board, now, e, batch);
             }
-            failed(board, boards.recordFailure(board.id(), now, e.getMessage()), e.getMessage());
+            failed(board, recordFailure(board, now, e.getMessage(), e), e.getMessage());
             return BoardCheckResult.failed(board, e.getMessage());
         }
         if (fetched instanceof FetchResult.NotModified) {
+            if (last != null && last.settled()) {
+                // Issue #222: the list we applied last time, with nothing left out of it. Nothing to mark.
+                batch.answered(BoardRepository.Answered.notModified(board.id(), now));
+                lastLists.put(board.id(), last.checkedAgain(now));
+                return BoardCheckResult.notModified(board, 0);
+            }
             // Issue #201: the unchanged list still leaves out the jobs it left out last time; count that miss too.
-            List<UUID> closed = transaction.execute(status -> {
-                List<UUID> c = postings.markStillMissing(board.id(), now, BoardDiffer.CLOSE_AFTER_MISSES);
+            PostingRepository.Misses misses = transaction.execute(status -> {
+                PostingRepository.Misses m = postings.markStillMissing(board.id(), now, BoardDiffer.CLOSE_AFTER_MISSES);
                 boards.recordNotModified(board.id(), now);
-                return c;
+                return m;
             });
-            publishClosed(closed, now);
-            return BoardCheckResult.notModified(board, closed.size());
+            lastLists.put(board.id(), new LastList(last == null ? null : last.ids(), last == null || last.complete(),
+                    misses.settled(), now, last == null ? now : last.comparedAt()));
+            publishClosed(misses.closed(), now);
+            return BoardCheckResult.notModified(board, misses.closed().size());
         }
         var listed = (FetchResult.Jobs) fetched;
         List<SourceJob> jobs = BoardDiffer.dedupe(listed.jobs());
+        List<String> currentIds = jobs.stream().map(SourceJob::externalId).toList();
+        byte[] ids = fingerprint(currentIds);
+
+        // Issue #222: the same list as last time, every job of it stored and open, none left out. Nothing to write
+        // but the board's times. Most checks of boards without ETags (Keka, Workday, Oracle...) are like this.
+        if (!baseline && unchanged(last, ids, listed.complete(), now) && !jobs.isEmpty()) {
+            batch.answered(BoardRepository.Answered.listed(board.id(), now, jobs.size(), listed.etag()));
+            lastLists.put(board.id(), last.checkedAgain(now));
+            return BoardCheckResult.unchanged(board, jobs.size());
+        }
 
         // 2. Don't trust a sudden "0 jobs".
         if (BoardDiffer.isSuspiciousEmpty(board, jobs.size())) {
@@ -198,7 +359,6 @@ public class BoardChecker {
         }
 
         // 3. Which jobs are new? Fill in descriptions only for those (Greenhouse lists don't carry them).
-        List<String> currentIds = jobs.stream().map(SourceJob::externalId).toList();
         Set<String> knownIds = postings.findExternalIds(board.id(), currentIds);
         List<SourceJob> fresh = BoardDiffer.newJobs(jobs, knownIds);
         // Issue #145: hundreds of "new" jobs at once means the site changed its ids. Store them like a baseline.
@@ -210,15 +370,20 @@ public class BoardChecker {
                     .increment();
         }
         boolean asBaseline = baseline || flood;
+        // Issue #226: describing can leave jobs out (gone, or Workday asked us to slow down); those stay new.
+        boolean leftOut = false;
         if (!asBaseline && fresh.stream().anyMatch(j -> j.description() == null)) {
             try {
+                int asked = fresh.size();
                 fresh = source.describe(board.token(), fresh);
+                leftOut = fresh.size() < asked;
             } catch (SourceException e) {
                 // Nothing written yet, so next tick sees these jobs as new again and retries.
                 if (e.kind() == SourceException.Kind.DEFERRED) {
-                    return deferred(board, now, e);
+                    lastLists.remove(board.id()); // its new jobs aren't stored: compare in full next time
+                    return deferred(board, now, e, batch);
                 }
-                failed(board, boards.recordFailure(board.id(), now, "describing new jobs: " + e.getMessage()), e.getMessage());
+                failed(board, recordFailure(board, now, "describing new jobs: " + e.getMessage(), e), e.getMessage());
                 return BoardCheckResult.failed(board, e.getMessage());
             }
         }
@@ -238,20 +403,27 @@ public class BoardChecker {
 
         // 4. One transaction: insert new, refresh seen, count misses / close, update the board. A partial list
         //    (Workday's newest jobs, issue #110) says nothing about the jobs it left out, so it closes none.
-        record Applied(List<Posting> inserted, List<UUID> closed) {}
+        record Applied(List<Posting> inserted, PostingRepository.Misses misses) {}
         Applied applied = transaction.execute(status -> {
             List<Posting> inserted = postings.insertAll(rows);
             postings.markSeen(board.id(), knownIds, now);
-            List<UUID> closed = listed.complete()
+            PostingRepository.Misses misses = listed.complete()
                     ? postings.markMissing(board.id(), currentIds, now, BoardDiffer.CLOSE_AFTER_MISSES)
-                    : List.of();
+                    : PostingRepository.Misses.NONE;
             boards.recordSuccess(board.id(), now, jobs.size(), listed.etag());
-            return new Applied(inserted, closed);
+            return new Applied(inserted, misses);
         });
+        // A partial list counts no misses, so it can't tell whether a job it left out is counting them.
+        boolean settled = listed.complete() ? applied.misses().settled() : last != null && last.settled();
+        if (leftOut) {
+            lastLists.remove(board.id()); // the jobs describing left out aren't stored: compare in full next time
+        } else {
+            lastLists.put(board.id(), new LastList(ids, listed.complete(), settled, now, now));
+        }
 
         // 5. After commit: announce.
         publishDiscovered(board, applied.inserted());
-        publishClosed(applied.closed(), now);
+        publishClosed(applied.misses().closed(), now);
 
         long discovered = applied.inserted().stream().filter(p -> !p.baseline()).count();
         if (discovered > 0) {
@@ -262,7 +434,16 @@ public class BoardChecker {
             log.info("Baseline for board {} ({} {}): {} existing jobs stored", board.id(), board.source(),
                     board.token(), applied.inserted().size());
         }
-        return BoardCheckResult.updated(board, jobs.size(), applied.inserted().size(), applied.closed().size());
+        return BoardCheckResult.updated(board, jobs.size(), applied.inserted().size(), applied.misses().closed().size());
+    }
+
+    /**
+     * Whether a list can skip the full compare (issue #222): the same ids as the last list applied, as complete, with
+     * no job left out still counting misses, compared in full within {@link #FULL_COMPARE_EVERY}.
+     */
+    private static boolean unchanged(LastList last, byte[] ids, boolean complete, Instant now) {
+        return last != null && last.ids() != null && Arrays.equals(last.ids(), ids) && last.complete() == complete
+                && (last.settled() || !complete) && now.isBefore(last.comparedAt().plus(FULL_COMPARE_EVERY));
     }
 
     private List<Posting> toPostings(Board board, List<SourceJob> fresh, boolean baseline, Instant now) {

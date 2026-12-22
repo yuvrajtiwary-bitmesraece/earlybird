@@ -91,6 +91,21 @@ class KafkaClientsTest {
                 .containsEntry("auto.offset.reset", "earliest");
     }
 
+    /**
+     * Issue #222: idle consumers ask the brokers rarely, since Render's free plan counts every byte the app sends. An
+     * idle fetch must still end before the request timeout (30 s by default), and heartbeats stay within a third of
+     * the session timeout (45 s by default).
+     */
+    @Test
+    void idleConsumersAskRarelyWithinTheTimeouts() {
+        Map<String, Object> c = KafkaClients.consumer(ssl(certPem, certPem, keyPem), "dev");
+
+        assertThat((int) c.get("fetch.max.wait.ms")).isGreaterThanOrEqualTo(20_000)
+                .isLessThan((int) c.getOrDefault("request.timeout.ms", 30_000));
+        assertThat((int) c.get("heartbeat.interval.ms")).isGreaterThanOrEqualTo(15_000)
+                .isLessThanOrEqualTo((int) c.getOrDefault("session.timeout.ms", 45_000) / 3);
+    }
+
     @Test
     void sslUsesPemTextNotKeystoreFiles() {
         Map<String, Object> c = KafkaClients.common(ssl(oneLine(certPem), oneLine(certPem), oneLine(keyPem)), "x");

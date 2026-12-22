@@ -3,12 +3,15 @@ package io.github.yuvrajtiwary.earlybird.poller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,6 +41,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.support.TransactionCallback;
@@ -119,7 +123,8 @@ class BoardCheckerTest {
         when(transaction.execute(any())).thenAnswer(
                 call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
         UUID gone = UUID.randomUUID();
-        when(postings.markStillMissing(7, NOW, BoardDiffer.CLOSE_AFTER_MISSES)).thenReturn(List.of(gone));
+        when(postings.markStillMissing(7, NOW, BoardDiffer.CLOSE_AFTER_MISSES))
+                .thenReturn(new PostingRepository.Misses(List.of(gone), 0));
         when(bus.publish(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
 
         BoardCheckResult result = checker.check(checkedBefore);
@@ -150,7 +155,42 @@ class BoardCheckerTest {
 
         assertThat(result.outcome()).isEqualTo(BoardCheckResult.Outcome.DEFERRED);
         assertThat(result.failed()).isFalse();
-        verify(boards).recordDeferred(7, NOW.plusSeconds(90 + 2 * 180)); // the pause, then board 7's spread
+        verify(boards).recordDeferred(Map.of(7L, NOW.plusSeconds(90 + 2 * 180))); // the pause, then board 7's spread
+        verify(boards, never()).recordFailure(anyLong(), any(), any());
+        verify(boards, never()).recordRateLimited(anyLong(), any(), any());
+    }
+
+    /**
+     * Issue #226: a 429 backs the board off but can't turn it off. Workday's limit covers all its sites, so the board
+     * that met it hadn't done anything wrong; turning it off closed every job it had open.
+     */
+    @Test
+    void a429BacksTheBoardOffButNeverTurnsItOff() {
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean()))
+                .thenThrow(new SourceException(Kind.RATE_LIMITED, 429, "429 Too Many Requests: acme"));
+
+        BoardCheckResult result = checker.check(checkedBefore);
+
+        assertThat(result.failed()).isTrue();
+        verify(boards).recordRateLimited(7, NOW, "429 Too Many Requests: acme");
+        verify(boards, never()).recordFailure(anyLong(), any(), any());
+        verify(postings, never()).closeAllOpen(anyLong(), any());
+    }
+
+    @Test
+    void a429WhileDescribingNewJobsAlsoNeverTurnsTheBoardOff() {
+        SourceJob fresh = new SourceJob("R9", "Engineer", "https://acme/job/R9", "Pune, India", List.of(), NOW, null);
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean()))
+                .thenReturn(new FetchResult.Jobs(List.of(fresh), "full:2026-12-02", false));
+        when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
+        when(workday.describe(anyString(), anyList()))
+                .thenThrow(new SourceException(Kind.RATE_LIMITED, 429, "429 Too Many Requests: acme"));
+
+        assertThat(checker.check(checkedBefore).failed()).isTrue();
+
+        verify(boards).recordRateLimited(7, NOW, "describing new jobs: 429 Too Many Requests: acme");
         verify(boards, never()).recordFailure(anyLong(), any(), any());
     }
 
@@ -199,8 +239,9 @@ class BoardCheckerTest {
         BoardCheckResult result = checker.check(checkedBefore);
 
         assertThat(result.outcome()).isEqualTo(BoardCheckResult.Outcome.DEFERRED);
-        verify(boards).recordDeferred(7, NOW.plusSeconds(90 + 2 * 180)); // the pause, then board 7's spread
+        verify(boards).recordDeferred(Map.of(7L, NOW.plusSeconds(90 + 2 * 180))); // the pause, then board 7's spread
         verify(boards, never()).recordFailure(anyLong(), any(), any());
+        verify(boards, never()).recordRateLimited(anyLong(), any(), any());
         verify(transaction, never()).execute(any()); // nothing written: the jobs stay new for the next check
     }
 
@@ -218,6 +259,7 @@ class BoardCheckerTest {
                 .thenReturn(new FetchResult.Jobs(listed, "full:2026-12-02", true));
         when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
         when(postings.insertAll(anyList())).thenAnswer(call -> call.getArgument(0));
+        when(postings.markMissing(anyLong(), any(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
         when(transaction.execute(any())).thenAnswer(
                 call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
 
@@ -231,6 +273,208 @@ class BoardCheckerTest {
             assertThat(p.descriptionText()).isNull(); // not announced, so not tagged
         });
         assertThat(result.outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+    }
+
+    // Issue #222: an unchanged list costs one batched board write, not a compare against the database.
+
+    private static final String DAY = "full:2026-12-02";
+
+    /** A Workday board in good standing whose row shows a successful check at {@code lastCheck}. */
+    private static Board watched(Instant lastCheck) {
+        return new Board(8, Source.WORKDAY, "acme.wd1.Careers", "Acme", true, 720, lastCheck.plusSeconds(720),
+                lastCheck, lastCheck, 0, null, 2, Instant.EPOCH, 0, DAY);
+    }
+
+    private static SourceJob listedJob(String id) {
+        return new SourceJob(id, "Software Engineer " + id, "https://acme/job/" + id, "Pune, India", List.of(),
+                NOW.minus(Duration.ofDays(5)), null);
+    }
+
+    private static FetchResult.Jobs list(boolean complete, String... ids) {
+        return new FetchResult.Jobs(Stream.of(ids).map(BoardCheckerTest::listedJob).toList(), DAY, complete);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void listsAreStoredAndSettled(FetchResult first, FetchResult... later) {
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean())).thenReturn(first, later);
+        when(postings.findExternalIds(anyLong(), anyList()))
+                .thenAnswer(call -> Set.copyOf(call.<List<String>>getArgument(1)));
+        when(postings.markMissing(anyLong(), any(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
+        when(transaction.execute(any())).thenAnswer(
+                call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
+    }
+
+    @Test
+    void anUnchangedListWritesOnlyTheBoardsTimes() {
+        listsAreStoredAndSettled(list(true, "R1", "R2"), list(true, "R2", "R1"));
+
+        assertThat(checker.check(watched(NOW.minusSeconds(720))).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+        BoardCheckResult again = checker.check(watched(NOW)); // the row shows the first check
+
+        assertThat(again.outcome()).isEqualTo(BoardCheckResult.Outcome.UNCHANGED);
+        assertThat(again.jobs()).isEqualTo(2);
+        assertThat(again.failed()).isFalse();
+        verify(postings, times(1)).findExternalIds(anyLong(), anyList()); // only the first check compared
+        verify(postings, times(1)).markMissing(anyLong(), any(), any(), anyInt());
+        verify(transaction, times(1)).execute(any());
+        verify(boards).recordAnswered(List.of(BoardRepository.Answered.listed(8, NOW, 2, DAY)));
+    }
+
+    @Test
+    void aChangedListIsComparedInFull() {
+        listsAreStoredAndSettled(list(true, "R1", "R2"), list(true, "R1", "R3"));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+
+        verify(postings, times(2)).findExternalIds(anyLong(), anyList());
+    }
+
+    /**
+     * Issue #226: describing stopped at a 429 after R1, so R2 wasn't stored. The same list next time must still be
+     * compared, or R2 would never be found.
+     */
+    @Test
+    void aJobDescribingLeftOutIsLookedForAgainInTheSameList() {
+        listsAreStoredAndSettled(list(true, "R1", "R2"), list(true, "R1", "R2"));
+        when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
+        SourceJob r1 = listedJob("R1");
+        when(workday.describe(anyString(), anyList())).thenReturn(List.of(new SourceJob(r1.externalId(), r1.title(),
+                r1.url(), r1.locationRaw(), r1.departments(), r1.publishedAt(), "Described.")));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+
+        verify(postings, times(2)).findExternalIds(anyLong(), anyList());
+        verify(workday, times(2)).describe(anyString(), anyList());
+    }
+
+    /** A job left out once is still open and counts one miss; the same list again must give it the second. */
+    @Test
+    void aJobStillCountingMissesIsComparedAgain() {
+        listsAreStoredAndSettled(list(true, "R1"), list(true, "R1"));
+        when(postings.markMissing(anyLong(), any(), any(), anyInt()))
+                .thenReturn(new PostingRepository.Misses(List.of(), 1));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+
+        verify(postings, times(2)).markMissing(anyLong(), any(), any(), anyInt());
+    }
+
+    /** The row shows another check than ours (a failure since, a re-enable, another process): compared in full. */
+    @Test
+    void aBoardRowThatMovedOnIsComparedInFull() {
+        listsAreStoredAndSettled(list(true, "R1"), list(true, "R1"), list(true, "R1"));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        assertThat(checker.check(watched(NOW.minusSeconds(1))).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+        Board failedSince = new Board(8, Source.WORKDAY, "acme.wd1.Careers", "Acme", true, 720, NOW, NOW, NOW, 1,
+                "503", 1, Instant.EPOCH, 0, DAY);
+        assertThat(checker.check(failedSince).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+
+        verify(postings, times(3)).findExternalIds(anyLong(), anyList());
+    }
+
+    /** A partial list closes nothing, so whether a job it left out counts misses doesn't matter. */
+    @Test
+    void anUnchangedPartialListWritesOnlyTheBoardsTimes() {
+        listsAreStoredAndSettled(list(false, "R1", "R2"), list(false, "R1", "R2"), list(true, "R1", "R2"));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UNCHANGED);
+        // The day's whole list has the same ids, but it is the first to count misses: compared in full.
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+
+        verify(postings, times(1)).markMissing(anyLong(), any(), any(), anyInt());
+    }
+
+    @Test
+    void aNotModifiedBoardWithNothingLeftOutWritesOnlyTheBoardsTimes() {
+        listsAreStoredAndSettled(list(true, "R1"), new FetchResult.NotModified());
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        BoardCheckResult again = checker.check(watched(NOW));
+
+        assertThat(again.outcome()).isEqualTo(BoardCheckResult.Outcome.NOT_MODIFIED);
+        verify(postings, never()).markStillMissing(anyLong(), any(), anyInt());
+        verify(transaction, times(1)).execute(any());
+        verify(boards).recordAnswered(List.of(BoardRepository.Answered.notModified(8, NOW)));
+    }
+
+    @Test
+    void anUnchangedListIsStillComparedInFullEverySixHours() {
+        MovableClock clock = new MovableClock(NOW);
+        BoardChecker checker = new BoardChecker(sources, boards, postings, bus, transaction, clock,
+                new SimpleMeterRegistry());
+        listsAreStoredAndSettled(list(true, "R1"), list(true, "R1"), list(true, "R1"));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        clock.now = NOW.plus(Duration.ofHours(5));
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UNCHANGED);
+        clock.now = NOW.plus(BoardChecker.FULL_COMPARE_EVERY);
+        assertThat(checker.check(watched(NOW.plus(Duration.ofHours(5)))).outcome())
+                .isEqualTo(BoardCheckResult.Outcome.UPDATED);
+    }
+
+    @Test
+    void checkTimesAreWholeMicrosecondsAsTheDatabaseStoresThem() {
+        Instant precise = Instant.parse("2026-12-02T10:30:00.123456789Z");
+        BoardChecker checker = new BoardChecker(sources, boards, postings, bus, transaction,
+                Clock.fixed(precise, ZoneOffset.UTC), new SimpleMeterRegistry());
+        listsAreStoredAndSettled(list(true, "R1"));
+
+        checker.check(watched(NOW));
+
+        verify(boards).recordSuccess(8, Instant.parse("2026-12-02T10:30:00.123456Z"), 1, DAY);
+    }
+
+    @Test
+    void aFingerprintIgnoresOrderButNotWhereIdsSplit() {
+        assertThat(BoardChecker.fingerprint(List.of("a", "b"))).isEqualTo(BoardChecker.fingerprint(List.of("b", "a")));
+        assertThat(BoardChecker.fingerprint(List.of("ab", "c"))).isNotEqualTo(BoardChecker.fingerprint(List.of("a", "bc")));
+        assertThat(BoardChecker.fingerprint(List.of("a"))).isNotEqualTo(BoardChecker.fingerprint(List.of("a", "a")));
+    }
+
+    @Test
+    void aBatchWritesEveryBoardInOneStatementAndNeverThrows() {
+        BoardChecker.Batch batch = checker.batch();
+        batch.answered(BoardRepository.Answered.notModified(1, NOW));
+        batch.answered(BoardRepository.Answered.listed(2, NOW, 5, null));
+        batch.deferred(3, NOW.plusSeconds(90));
+        doThrow(new IllegalStateException("database down")).when(boards).recordAnswered(anyList());
+
+        batch.flush(); // logged; those boards are simply due again next tick
+
+        verify(boards).recordAnswered(List.of(BoardRepository.Answered.notModified(1, NOW),
+                BoardRepository.Answered.listed(2, NOW, 5, null)));
+        batch.flush();
+        verify(boards).recordAnswered(List.of()); // the failed ones aren't written twice
+    }
+
+    private static final class MovableClock extends Clock {
+
+        Instant now;
+
+        MovableClock(Instant now) {
+            this.now = now;
+        }
+
+        @Override
+        public ZoneOffset getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(java.time.ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
     }
 
     @Test

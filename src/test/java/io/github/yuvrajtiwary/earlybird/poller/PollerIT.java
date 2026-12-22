@@ -151,6 +151,44 @@ class PollerIT {
         assertThat(stored(board).get("1").missingCount()).isZero();
     }
 
+    /**
+     * Issue #222: a full list identical to the last one only moves the board's times on, until a job it leaves out
+     * still has a miss to count. Its ETag changing (the text of a job, say) doesn't make it new.
+     */
+    @Test
+    void anUnchangedListOnlyMovesTheBoardOnButMissesAreStillCounted() {
+        Board board = newBoard();
+        Job one = job("1", Duration.ofDays(30));
+        Job two = job("2", Duration.ofDays(30));
+        stubBaseline(board, one, two);
+        checker.check(board);
+
+        stubList(board, "W/\"u2\"", two, one);
+        BoardCheckResult same = checker.check(reload(board));
+        assertThat(same.outcome()).isEqualTo(Outcome.UNCHANGED);
+        assertThat(same.newPostings()).isZero();
+        Board after = reload(board);
+        assertThat(after.etag()).isEqualTo("W/\"u2\"");
+        assertThat(after.lastJobCount()).isEqualTo(2);
+        assertThat(after.lastSuccessAt()).isEqualTo(after.lastCheckedAt()).isAfter(board.lastCheckedAt() == null
+                ? Instant.EPOCH : board.lastCheckedAt());
+        assertThat(stored(board).values()).allMatch(p -> p.missingCount() == 0 && p.closedAt() == null);
+
+        // Job 1 goes: one miss. The same list again must count the second miss, not skip it.
+        stubList(board, "W/\"u3\"", two);
+        assertThat(checker.check(reload(board)).outcome()).isEqualTo(Outcome.UPDATED);
+        assertThat(stored(board).get("1").missingCount()).isEqualTo(1);
+        stubList(board, "W/\"u4\"", two);
+        BoardCheckResult second = checker.check(reload(board));
+        assertThat(second.outcome()).isEqualTo(Outcome.UPDATED);
+        assertThat(second.closedPostings()).isEqualTo(1);
+        assertThat(stored(board).get("1").closedAt()).isNotNull();
+
+        // Now nothing is left counting misses, so the same list again is unchanged.
+        stubList(board, "W/\"u5\"", two);
+        assertThat(checker.check(reload(board)).outcome()).isEqualTo(Outcome.UNCHANGED);
+    }
+
     @Test
     void aBoardThatSuddenlyListsNothingIsIgnoredTwiceThenBelieved() {
         Board board = newBoard();

@@ -96,6 +96,13 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#100](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/100)).
 
 ### Changed
+- EarlyBird sends far less over the network, so it stays inside Render's free 5 GB a month. It had used 4.47 GB by
+  22 December and would have been suspended around the 25th. It still checks every company as often and keeps
+  every job. What changed: a list that hasn't changed since the last check only updates the board's times, instead
+  of being compared with the database again, which was most checks. Those times are written once per round, not
+  once per board. A pooled database connection is re-checked only after 30 s idle. Idle Kafka consumers ask
+  for new events every 20 s instead of every 5 s, and an event still arrives at once
+  ([#222](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/222)).
 - EarlyBird reads about 3 GB a month less from its database, out of Supabase's free 5 GB: each check round
   counts failing boards instead of loading them all, re-plans check intervals every 9 minutes instead of every 3,
   and stops rewriting jobs that haven't changed
@@ -141,6 +148,16 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#217](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/217)).
 
 ### Fixed
+- Oracle Recruiting Cloud jobs that go live dated days back (Oracle, Honeywell, Emerson, Nokia and others) are
+  found within 6 hours instead of up to a day later. They sort below the newest page, so only a full India list
+  finds them, and that list is now read every 6 hours instead of once a day
+  ([#224](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/224)).
+- Big Workday sites (Hitachi, JLL, Micron, Amgen, PTC, Wells Fargo, Northern Trust and others) no longer get
+  stuck. A full list or a batch of new jobs that Workday cut short with a 429 used to be thrown away and started
+  again at the next check, for days, so those sites' new jobs never arrived and the boards headed for being turned
+  off. The pages and descriptions already read are now kept and the next check goes on from there. Workday calls
+  also slow down after a 429 and speed up again as Workday keeps answering, a tick checks one Workday board at a
+  time, and 429s alone no longer turn a board off (which closed all its jobs) ([#226](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/226)).
 - `--validate-boards` no longer counts the word "in" or Indiana's "IN" as India, and counts every city EarlyBird
   knows, as production does ([#171](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/171)).
 - A job list whose connection breaks while it is being read is retried as a network error, instead of failing
