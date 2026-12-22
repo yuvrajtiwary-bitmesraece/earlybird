@@ -29,6 +29,17 @@ public class DigestService {
 
     private static final Logger log = LoggerFactory.getLogger(DigestService.class);
     static final int MAX_ITEMS = 10;
+    /**
+     * A 429 that asks for a longer wait ends that user's attempts: TelegramApi has already waited out one 429, and
+     * everyone after them in the run would wait too.
+     */
+    static final Duration MAX_RETRY_AFTER = Duration.ofSeconds(30);
+
+    /** How a retry waits; tests pass one that only records the wait. */
+    @FunctionalInterface
+    interface Pause {
+        void sleep(Duration duration) throws InterruptedException;
+    }
 
     private final AlertRepository alerts;
     private final UserRepository users;
@@ -37,10 +48,21 @@ public class DigestService {
     private final AlertFormatter formatter;
     private final Clock clock;
     private final String cardUrl;
+    private final List<Duration> backoff;
+    private final Pause pause;
 
-    /** @param cardUrl the "evening digest" header card shown above the message (issue #20), or null for none */
+    /**
+     * @param cardUrl the "evening digest" header card shown above the message (issue #20), or null for none
+     * @param backoff the waits before each further attempt at a message that failed for a reason that may pass (a
+     *                5xx, a network error, a 429): one entry per retry
+     */
     public DigestService(AlertRepository alerts, UserRepository users, TelegramApi telegram, RateLimiter perChat,
-            AlertFormatter formatter, Clock clock, String cardUrl) {
+            AlertFormatter formatter, Clock clock, String cardUrl, List<Duration> backoff) {
+        this(alerts, users, telegram, perChat, formatter, clock, cardUrl, backoff, Thread::sleep);
+    }
+
+    DigestService(AlertRepository alerts, UserRepository users, TelegramApi telegram, RateLimiter perChat,
+            AlertFormatter formatter, Clock clock, String cardUrl, List<Duration> backoff, Pause pause) {
         this.cardUrl = cardUrl;
         this.alerts = alerts;
         this.users = users;
@@ -48,6 +70,8 @@ public class DigestService {
         this.perChat = perChat;
         this.formatter = formatter;
         this.clock = clock;
+        this.backoff = List.copyOf(backoff);
+        this.pause = pause;
     }
 
     /** @return the number of users who got a digest */
@@ -104,18 +128,57 @@ public class DigestService {
         return false;
     }
 
-    /** One evening message under the digest card; false if it couldn't be sent. */
+    /**
+     * One evening message under the digest card; false if it couldn't be sent. The run happens once a day and
+     * nothing calls it again, so a failure that may pass (a 5xx, a network error, a 429) is tried again after each
+     * {@link #backoff} wait, or a 429's retry_after; one failed call used to cost the user that day's digest. A 403
+     * (the user blocked the bot) or any other 4xx is final: trying again can't help.
+     */
     private boolean send(long userId, long chatId, String html, String what) {
-        try {
-            perChat.acquire("chat:" + chatId, Notifier.PER_CHAT);
-            telegram.sendMessage(chatId, html, null, cardUrl);
-            return true;
-        } catch (TelegramException e) {
-            if (e.blockedByUser()) {
-                users.updateStatus(userId, User.Status.BLOCKED);
+        for (int attempt = 1; ; attempt++) {
+            try {
+                perChat.acquire("chat:" + chatId, Notifier.PER_CHAT);
+                telegram.sendMessage(chatId, html, null, cardUrl);
+                return true;
+            } catch (TelegramException e) {
+                if (e.blockedByUser()) {
+                    users.updateStatus(userId, User.Status.BLOCKED);
+                }
+                Duration wait = retryWait(e, attempt);
+                if (wait == null || Thread.currentThread().isInterrupted()) {
+                    log.warn("{} for user {} failed: {}", what, userId, e.getMessage());
+                    return false;
+                }
+                log.info("{} for user {} failed, trying again in {} ms: {}", what, userId, wait.toMillis(),
+                        e.getMessage());
+                if (!sleep(wait)) {
+                    return false;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
             }
-            log.warn("{} for user {} failed: {}", what, userId, e.getMessage());
-            return false;
+        }
+    }
+
+    /** How long to wait before another attempt after {@code attempt} failed with {@code e}; null for no more. */
+    private Duration retryWait(TelegramException e, int attempt) {
+        int code = e.errorCode();
+        boolean mayPass = code == 0 || code == 429 || code >= 500; // 0: a network error or timeout
+        if (!mayPass || attempt > backoff.size()) {
+            return null;
+        }
+        if (code == 429 && e.retryAfter() != null) {
+            return e.retryAfter().compareTo(MAX_RETRY_AFTER) <= 0 ? e.retryAfter() : null;
+        }
+        return backoff.get(attempt - 1);
+    }
+
+    /** @return false if interrupted (shutting down): no more attempts */
+    private boolean sleep(Duration wait) {
+        try {
+            pause.sleep(wait);
+            return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return false;
