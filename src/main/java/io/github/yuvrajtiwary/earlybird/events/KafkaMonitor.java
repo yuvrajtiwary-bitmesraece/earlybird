@@ -305,7 +305,8 @@ public class KafkaMonitor implements SmartLifecycle {
             for (var entry : described.entrySet()) {
                 long left = Math.max(1, deadline - System.nanoTime());
                 try {
-                    partitions.put(entry.getKey(), entry.getValue().get(left, TimeUnit.NANOSECONDS).partitions().size());
+                    TopicDescription d = entry.getValue().get(left, TimeUnit.NANOSECONDS);
+                    partitions.put(entry.getKey(), d.partitions().size());
                 } catch (ExecutionException e) {
                     if (!(e.getCause() instanceof UnknownTopicOrPartitionException)) {
                         throw e; // Kafka didn't answer: the check fails
