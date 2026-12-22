@@ -7,13 +7,18 @@ import io.github.yuvrajtiwary.earlybird.config.Role;
 import io.github.yuvrajtiwary.earlybird.events.OutboxRelay;
 import io.github.yuvrajtiwary.earlybird.persistence.Board;
 import io.github.yuvrajtiwary.earlybird.persistence.BoardRepository;
+import io.github.yuvrajtiwary.earlybird.persistence.Source;
 import io.github.yuvrajtiwary.earlybird.persistence.TickRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -162,26 +167,48 @@ public class TickService {
     }
 
     /**
-     * Checks the boards, {@value #MAX_CONCURRENT_BOARDS} at a time. A board whose turn comes after
-     * {@code deadlineNanos} isn't checked: it's deferred, still due, for the next tick.
+     * Issue #226: sources whose boards are checked one at a time. Every Workday call waits its turn at one shared pace
+     * (a second or more apart, longer after a 429), so a second or third Workday board would only sit in a slot
+     * waiting, while other platforms' boards queued behind it.
+     */
+    static final Set<Source> ONE_AT_A_TIME = EnumSet.of(Source.WORKDAY);
+
+    /**
+     * Checks the boards, {@value #MAX_CONCURRENT_BOARDS} at a time, and those of {@link #ONE_AT_A_TIME} sources one
+     * at a time each. A board whose turn comes after {@code deadlineNanos} isn't checked: it's deferred, still due,
+     * for the next tick.
      */
     static List<BoardCheckResult> checkWithin(List<Board> enabled, Function<Board, BoardCheckResult> check,
             LongSupplier nanoTime, long deadlineNanos) {
         Semaphore slots = new Semaphore(MAX_CONCURRENT_BOARDS);
+        Map<Source, Semaphore> lanes = new EnumMap<>(Source.class);
+        ONE_AT_A_TIME.forEach(source -> lanes.put(source, new Semaphore(1)));
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<BoardCheckResult>> futures = enabled.stream()
                     .map(board -> executor.submit(() -> {
-                        slots.acquire();
+                        // The lane first, so a board waiting for its source's turn holds no slot meanwhile.
+                        Semaphore lane = lanes.get(board.source());
+                        if (lane != null) {
+                            lane.acquire();
+                        }
                         try {
-                            if (nanoTime.getAsLong() - deadlineNanos > 0) {
-                                return BoardCheckResult.deferred(board, "the tick ran out of time");
+                            slots.acquire();
+                            try {
+                                if (nanoTime.getAsLong() - deadlineNanos > 0) {
+                                    return BoardCheckResult.deferred(board, "the tick ran out of time");
+                                }
+                                return check.apply(board);
+                            } catch (RuntimeException e) {
+                                log.error("Board {} ({} {}) crashed the check", board.id(), board.source(),
+                                        board.token(), e);
+                                return BoardCheckResult.failed(board, e.toString());
+                            } finally {
+                                slots.release();
                             }
-                            return check.apply(board);
-                        } catch (RuntimeException e) {
-                            log.error("Board {} ({} {}) crashed the check", board.id(), board.source(), board.token(), e);
-                            return BoardCheckResult.failed(board, e.toString());
                         } finally {
-                            slots.release();
+                            if (lane != null) {
+                                lane.release();
+                            }
                         }
                     }))
                     .toList();

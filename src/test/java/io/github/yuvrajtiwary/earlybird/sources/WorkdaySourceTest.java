@@ -394,4 +394,136 @@ class WorkdaySourceTest {
         assertKind(() -> pausing.fetch(TOKEN, null, false), Kind.RATE_LIMITED);
         assertPausedFor(() -> pausing.fetch(OTHER, null, false), WorkdaySource.MAX_PAUSE);
     }
+
+    // Issue #226: a 429 slows every Workday call; answered calls ease the pace back.
+
+    @Test
+    void a429DoublesTheTimeBetweenCallsAndAnsweredCallsEaseItBack() {
+        stubOtherSite();
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource pacing = sourceWith(clock, Duration.ofMillis(8));
+        nvidiaSays429(null);
+
+        assertKind(() -> pacing.fetch(TOKEN, null, false), Kind.RATE_LIMITED);
+        assertThat(pacing.currentGap()).isEqualTo(Duration.ofMillis(16));
+        clock.advance(WorkdaySource.PAUSE);
+        assertKind(() -> pacing.fetch(TOKEN, null, false), Kind.RATE_LIMITED);
+        assertThat(pacing.currentGap()).isEqualTo(Duration.ofMillis(32));
+
+        clock.advance(WorkdaySource.PAUSE.multipliedBy(2));
+        for (int i = 1; i < WorkdaySource.EASE_AFTER; i++) {
+            pacing.fetch(OTHER, null, false);
+        }
+        assertThat(pacing.currentGap()).as("not yet").isEqualTo(Duration.ofMillis(32));
+        pacing.fetch(OTHER, null, false);
+        assertThat(pacing.currentGap()).isEqualTo(Duration.ofMillis(24));
+    }
+
+    @Test
+    void theTimeBetweenCallsNeverPassesFourSecondsNorDropsBelowTheLeast() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource slow = sourceWith(clock, Duration.ofSeconds(3));
+        nvidiaSays429(null);
+
+        assertKind(() -> slow.fetch(TOKEN, null, false), Kind.RATE_LIMITED); // the first call goes at once
+        assertThat(slow.currentGap()).isEqualTo(WorkdaySource.MAX_GAP);
+
+        WorkdaySource unpaced = sourceWith(clock, Duration.ZERO);
+        assertKind(() -> unpaced.fetch(TOKEN, null, false), Kind.RATE_LIMITED);
+        assertThat(unpaced.currentGap()).isZero();
+    }
+
+    // Issue #226: work done before a 429 is kept, so a big site isn't read from its first page at every check.
+
+    private static final String YESTERDAYS = "full:" + DAY.minusDays(1);
+
+    /** NVIDIA's second India page answers 429; the facets and the first page still answer. */
+    private void secondPageSays429() {
+        wm.stubFor(post(urlPathEqualTo(API + "/jobs")).atPriority(1)
+                .withRequestBody(matchingJsonPath("$.appliedFacets.locationHierarchy1[0]", equalTo(INDIA)))
+                .withRequestBody(matchingJsonPath("$.offset", equalTo("20")))
+                .willReturn(aResponse().withStatus(429)));
+    }
+
+    @Test
+    void aFullListCutShortByA429KeepsItsPagesAndTheNextCheckGoesOnFromThere() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource cut = sourceWith(clock, Duration.ZERO);
+        secondPageSays429();
+
+        FetchResult.Jobs first = (FetchResult.Jobs) cut.fetch(TOKEN, YESTERDAYS, false);
+
+        assertThat(first.jobs()).hasSize(20);
+        assertThat(first.complete()).as("cut short, so it closes nothing").isFalse();
+        assertThat(first.etag()).as("the day's full list is still due").isEqualTo(YESTERDAYS);
+
+        clock.advance(WorkdaySource.PAUSE);
+        nvidiaAnswersAgain();
+        wm.resetRequests();
+        FetchResult.Jobs second = (FetchResult.Jobs) cut.fetch(TOKEN, first.etag(), false);
+
+        assertThat(second.jobs()).hasSize(21);
+        assertThat(second.complete()).isTrue();
+        assertThat(second.etag()).isEqualTo(TODAY);
+        // Neither the facets nor the first page again: only the page the 429 stopped at.
+        wm.verify(1, postRequestedFor(urlPathEqualTo(API + "/jobs")));
+        wm.verify(1, postRequestedFor(urlPathEqualTo(API + "/jobs")).withRequestBody(matchingJsonPath("$.offset", equalTo("20"))));
+    }
+
+    @Test
+    void aBoardsFirstListAndAListThatReadNothingStillFail() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource cut = sourceWith(clock, Duration.ZERO);
+        secondPageSays429();
+
+        // A first list is never split: the jobs it left out would come back later looking new.
+        assertKind(() -> cut.fetch(TOKEN, null, false), Kind.RATE_LIMITED);
+
+        clock.advance(WorkdaySource.PAUSE);
+        nvidiaAnswersAgain();
+        nvidiaSays429(null);
+        assertKind(() -> cut.fetch(TOKEN, YESTERDAYS, false), Kind.RATE_LIMITED);
+    }
+
+    @Test
+    void aListCutShortOnOneDayStartsAgainOnTheNext() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource cut = sourceWith(clock, Duration.ZERO);
+        secondPageSays429();
+        cut.fetch(TOKEN, YESTERDAYS, false);
+
+        clock.advance(Duration.ofDays(1));
+        nvidiaAnswersAgain();
+        wm.resetRequests();
+        FetchResult.Jobs listed = (FetchResult.Jobs) cut.fetch(TOKEN, YESTERDAYS, false);
+
+        assertThat(listed.complete()).isTrue();
+        assertThat(listed.jobs()).hasSize(21);
+        assertThat(listed.etag()).isEqualTo("full:" + DAY.plusDays(1));
+        wm.verify(3, postRequestedFor(urlPathEqualTo(API + "/jobs"))); // the facets and both pages, from the start
+    }
+
+    @Test
+    void describingStopsAtA429AndKeepsTheJobsItDescribed() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource describing = sourceWith(clock, Duration.ZERO);
+        List<SourceJob> listed = ((FetchResult.Jobs) describing.fetch(TOKEN, null, false)).jobs();
+        String pune = API + "/job/India-Pune/Senior-Data-Platform-Engineer_JR2030586";
+        String mumbai = API + "/job/India-Mumbai/Senior-Solutions-Architect--Engagement-Management---NVIS_JR2030723";
+        String third = API + listed.get(2).url().substring(listed.get(2).url().indexOf("/job/"));
+        wm.stubFor(get(urlPathEqualTo(pune)).willReturn(okJson(Fixtures.read("workday/nvidia-job.json"))));
+        wm.stubFor(get(urlPathEqualTo(mumbai)).willReturn(aResponse().withStatus(429)));
+        SourceJob known = listed.get(3);
+        known = new SourceJob(known.externalId(), known.title(), known.url(), known.locationRaw(), known.departments(),
+                known.publishedAt(), "Known.");
+
+        List<SourceJob> described = describing.describe(TOKEN, List.of(listed.get(0), listed.get(1), listed.get(2), known));
+
+        assertThat(described).extracting(SourceJob::externalId).containsExactly("JR2030586", known.externalId());
+        assertThat(described.getFirst().description()).contains("NVIDIA");
+        wm.verify(0, getRequestedFor(urlPathEqualTo(third))); // not asked during the pause
+
+        clock.advance(WorkdaySource.PAUSE);
+        assertKind(() -> describing.describe(TOKEN, List.of(listed.get(1))), Kind.RATE_LIMITED); // nothing described
+    }
 }

@@ -55,11 +55,18 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>Polite to Workday as a whole (issues #120, #124). Workday limits a client across all its sites and data centres.
  * On 2026-12-02 it answered 429 to wd1, wd3, wd5 and wd108 in the same minute, and to a site called twice an hour. So
- * every call, to any site, waits for one shared slot, at most one every {@link #GAP}. After a 429, Workday gets no
+ * every call, to any site, waits for one shared slot, at most one every {@link #GAP}, slower after 429s (up to
+ * {@link #MAX_GAP}, easing back as calls are answered; issue #226). After a 429, Workday gets no
  * calls for {@link #PAUSE}. The pause doubles while 429s keep coming, up to {@link #MAX_PAUSE} (a longer Retry-After
  * is honoured up to the same cap), and the next answered call resets it. A call due during the pause isn't sent: it
  * fails with {@link Kind#DEFERRED}, and its board simply waits for the pause to end. Only the 429 itself counts as a
  * failed check.
+ *
+ * <p>Work done before a 429 is kept (issue #226). A board's full list that a 429 or a pause cuts short comes back as a
+ * partial list of the pages read, and the board's next check goes on from the next page instead of starting again;
+ * describing stops at a 429 and keeps the jobs already described. Before, big sites (Hitachi, JLL, Micron, Amgen with
+ * 300 to 800 India jobs) read 15 to 40 pages, got a 429 partway, kept nothing, and tried the same pages again at the
+ * next check, for days, pausing every Workday site each time and heading for the 20 failures that turn a board off.
  */
 public final class WorkdaySource implements JobSource {
 
@@ -81,6 +88,14 @@ public final class WorkdaySource implements JobSource {
     private static final int MINUTES_PER_DAY = 24 * 60;
     /** The least time between two Workday calls, to any site. */
     static final Duration GAP = Duration.ofSeconds(1);
+    /**
+     * Issue #226: each 429 doubles the time between calls, up to this. On 2026-12-22 Workday answered 429 about once
+     * a tick, to whichever site came next (FedEx, Barclays, a site with 2 jobs...), some 20 calls into each burst at
+     * one a second, and the pause after it stopped every Workday board for most of the tick.
+     */
+    static final Duration MAX_GAP = Duration.ofSeconds(4);
+    /** After this many answered calls in a row, the time between calls eases back by a quarter, to {@link #GAP}. */
+    static final int EASE_AFTER = 100;
     /** No calls this long after a 429; doubled for each further 429 in a row. */
     static final Duration PAUSE = Duration.ofMinutes(2);
     static final Duration MAX_PAUSE = Duration.ofMinutes(10);
@@ -96,13 +111,19 @@ public final class WorkdaySource implements JobSource {
     private final Duration gap;
     /** The India filter of each board, by token: facet parameter to value ids. Empty = no jobs in India now. */
     private final Map<String, Map<String, List<String>>> indiaFilters = new ConcurrentHashMap<>();
-    /** Guards the three fields below, which every site shares (issue #124). */
+    /** Full lists cut short, by token, until they're finished or their day is over (issue #226). */
+    private final Map<String, Unfinished> unfinished = new ConcurrentHashMap<>();
+    /** Guards the fields below, which every site shares (issue #124). */
     private final Object gate = new Object();
     /** System.nanoTime() of the next free slot. */
     private long nextSlot = Long.MIN_VALUE;
     private Instant pausedUntil = Instant.MIN;
     /** 429s since the last answered call. */
     private int strikes;
+    /** The time between calls now, in nanoseconds: {@link #gap}, more after 429s (issue #226). */
+    private long pace;
+    /** Calls answered since the pace last changed. */
+    private int answeredInRow;
 
     public WorkdaySource(SourceHttp http, ObjectMapper mapper, String baseUrlTemplate, Clock clock) {
         this(http, mapper, baseUrlTemplate, clock, GAP);
@@ -118,11 +139,19 @@ public final class WorkdaySource implements JobSource {
         this.baseUrlTemplate = baseUrlTemplate.replaceAll("/+$", "");
         this.clock = clock;
         this.gap = gap;
+        this.pace = gap.toNanos();
     }
 
     @Override
     public Source source() {
         return Source.WORKDAY;
+    }
+
+    /** The time between Workday calls now. */
+    Duration currentGap() {
+        synchronized (gate) {
+            return Duration.ofNanos(pace);
+        }
     }
 
     /** A board's site, from its token. */
@@ -146,8 +175,15 @@ public final class WorkdaySource implements JobSource {
         Instant now = clock.instant();
         LocalDate day = fullListDay(token, now);
         boolean full = fullListDue(etag, day);
+        // A board's first list (no etag) is never split: what it leaves out would come back later as new jobs.
+        boolean resumable = full && etag != null;
+        Unfinished resumed = resumable ? unfinished.get(token) : null;
+        if (resumed != null && !resumed.day().equals(day)) {
+            resumed = null; // yesterday's: the new day's list starts again
+        }
+        unfinished.remove(token);
 
-        Map<String, List<String>> india = full ? null : indiaFilters.get(token);
+        Map<String, List<String>> india = resumed != null ? resumed.india() : full ? null : indiaFilters.get(token);
         if (india == null) {
             india = indiaFilter(page(list, Map.of(), 0).path("facets"));
             indiaFilters.put(token, india);
@@ -157,12 +193,27 @@ public final class WorkdaySource implements JobSource {
             return new FetchResult.Jobs(List.of(), nextEtag, true);
         }
 
-        List<SourceJob> jobs = new ArrayList<>();
-        int total = 0;
+        List<SourceJob> jobs = resumed == null ? new ArrayList<>() : new ArrayList<>(resumed.jobs());
+        int total = resumed == null ? 0 : resumed.total();
         boolean complete = false;
         int maxPages = full ? MAX_PAGES_FULL : MAX_PAGES_RECENT;
-        for (int page = 0; page < maxPages; page++) {
-            JsonNode body = page(list, india, page * PAGE_SIZE);
+        int pagesRead = 0;
+        for (int page = resumed == null ? 0 : resumed.nextPage(); page < maxPages; page++) {
+            JsonNode body;
+            try {
+                body = page(list, india, page * PAGE_SIZE);
+            } catch (SourceException e) {
+                // Issue #226: keep what was read. The full list stays due, and the next check reads on from here.
+                if (resumable && (pagesRead > 0 || resumed != null)) {
+                    unfinished.put(token, new Unfinished(day, india, total, page, List.copyOf(jobs)));
+                }
+                boolean slowDown = e.kind() == Kind.RATE_LIMITED || e.kind() == Kind.DEFERRED;
+                if (!resumable || !slowDown || pagesRead == 0) {
+                    throw e; // nothing new read: the board fails or waits, as any call would
+                }
+                return new FetchResult.Jobs(jobs, etag, false);
+            }
+            pagesRead++;
             if (page == 0) {
                 total = body.path("total").asInt(0); // only the first page says it
             }
@@ -187,6 +238,9 @@ public final class WorkdaySource implements JobSource {
         }
         return new FetchResult.Jobs(jobs, nextEtag, complete);
     }
+
+    /** A full list cut short on {@code day}: what it had read, and the page to go on from. */
+    record Unfinished(LocalDate day, Map<String, List<String>> india, int total, int nextPage, List<SourceJob> jobs) {}
 
     /**
      * The day a board's full list belongs to (issue #155). A board's day starts at its own minute of the IST day,
@@ -217,16 +271,25 @@ public final class WorkdaySource implements JobSource {
         }
     }
 
-    /** One detail call per job without a description; a job that's gone by now is left out. */
+    /**
+     * One detail call per job without a description; a job that's gone by now is left out. Issue #226: a 429 or a
+     * pause after some jobs were described stops the calls but keeps those; the rest are left out, stay new, and are
+     * described at a later check. Only when none could be described does it fail.
+     */
     @Override
     public List<SourceJob> describe(String token, List<SourceJob> jobs) {
         Site site = Site.of(token);
         String base = base(site);
         String sitePrefix = base + "/" + site.name();
         List<SourceJob> described = new ArrayList<>(jobs.size());
+        int calls = 0;
+        boolean stopped = false;
         for (SourceJob job : jobs) {
             if (job.description() != null || !job.url().startsWith(sitePrefix + "/")) {
                 described.add(job);
+                continue;
+            }
+            if (stopped) {
                 continue;
             }
             URI detail;
@@ -240,11 +303,17 @@ public final class WorkdaySource implements JobSource {
             try {
                 URI uri = detail;
                 SourceHttp.Result<JsonNode> answer = call(() -> http.get(uri, null, in -> mapper.readTree(in)));
+                calls++;
                 info = answer instanceof SourceHttp.Result.Ok<JsonNode>(JsonNode body, String ignored)
                         ? body.path("jobPostingInfo") : null;
             } catch (SourceException e) {
                 if (e.kind() == Kind.NOT_FOUND) {
+                    calls++;
                     continue; // closed between the list and now
+                }
+                if ((e.kind() == Kind.RATE_LIMITED || e.kind() == Kind.DEFERRED) && calls > 0) {
+                    stopped = true; // keep the ones described; the rest wait for a later check
+                    continue;
                 }
                 throw e;
             }
@@ -281,7 +350,7 @@ public final class WorkdaySource implements JobSource {
             refuseWhilePaused();
             long t = System.nanoTime();
             long slot = nextSlot == Long.MIN_VALUE || nextSlot - t < 0 ? t : nextSlot;
-            nextSlot = slot + gap.toNanos();
+            nextSlot = slot + pace;
             wait = slot - t;
         }
         if (wait > 0) {
@@ -299,6 +368,10 @@ public final class WorkdaySource implements JobSource {
             T answer = request.get();
             synchronized (gate) {
                 strikes = 0;
+                if (++answeredInRow >= EASE_AFTER) { // Workday has kept up: a little quicker again
+                    answeredInRow = 0;
+                    pace = Math.max(gap.toNanos(), pace * 3 / 4);
+                }
             }
             return answer;
         } catch (SourceException e) {
@@ -320,7 +393,8 @@ public final class WorkdaySource implements JobSource {
     /**
      * Starts a pause: {@link #PAUSE}, doubled for each 429 in a row before this one, or the Retry-After if longer, at
      * most {@link #MAX_PAUSE}. Calls already on their way when the pause began may come back 429 too; they don't
-     * double it again.
+     * double it again. Issue #226: it also doubles the time between calls, up to {@link #MAX_GAP}, so the calls after
+     * the pause come slower instead of running into the limit again within the tick.
      */
     private void pause(Duration retryAfter) {
         synchronized (gate) {
@@ -337,6 +411,8 @@ public final class WorkdaySource implements JobSource {
             }
             strikes++;
             pausedUntil = now.plus(pause);
+            pace = Math.min(Math.max(pace, gap.toNanos()) * 2, Math.max(MAX_GAP.toNanos(), gap.toNanos()));
+            answeredInRow = 0;
         }
     }
 

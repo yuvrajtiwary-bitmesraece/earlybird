@@ -189,6 +189,18 @@ public class BoardChecker {
     }
 
     /**
+     * Records a source's failure; true if it turned the board off. Issue #226: a 429 never does. It backs the board
+     * off like any failure, but the limit it met covers every site of the source, not this board.
+     */
+    private boolean recordFailure(Board board, Instant now, String error, SourceException e) {
+        if (e.kind() == SourceException.Kind.RATE_LIMITED) {
+            boards.recordRateLimited(board.id(), now, error);
+            return false;
+        }
+        return boards.recordFailure(board.id(), now, error);
+    }
+
+    /**
      * After recording a failure: if it was the 20th in a row, the board is now off. Issue #114: that goes to the log
      * only. One company's board going quiet is routine, and a Telegram message about it read like EarlyBird failing.
      */
@@ -304,7 +316,7 @@ public class BoardChecker {
             if (e.kind() == SourceException.Kind.DEFERRED) {
                 return deferred(board, now, e, batch);
             }
-            failed(board, boards.recordFailure(board.id(), now, e.getMessage()), e.getMessage());
+            failed(board, recordFailure(board, now, e.getMessage(), e), e.getMessage());
             return BoardCheckResult.failed(board, e.getMessage());
         }
         if (fetched instanceof FetchResult.NotModified) {
@@ -358,16 +370,20 @@ public class BoardChecker {
                     .increment();
         }
         boolean asBaseline = baseline || flood;
+        // Issue #226: describing can leave jobs out (gone, or Workday asked us to slow down); those stay new.
+        boolean leftOut = false;
         if (!asBaseline && fresh.stream().anyMatch(j -> j.description() == null)) {
             try {
+                int asked = fresh.size();
                 fresh = source.describe(board.token(), fresh);
+                leftOut = fresh.size() < asked;
             } catch (SourceException e) {
                 // Nothing written yet, so next tick sees these jobs as new again and retries.
                 if (e.kind() == SourceException.Kind.DEFERRED) {
                     lastLists.remove(board.id()); // its new jobs aren't stored: compare in full next time
                     return deferred(board, now, e, batch);
                 }
-                failed(board, boards.recordFailure(board.id(), now, "describing new jobs: " + e.getMessage()), e.getMessage());
+                failed(board, recordFailure(board, now, "describing new jobs: " + e.getMessage(), e), e.getMessage());
                 return BoardCheckResult.failed(board, e.getMessage());
             }
         }
@@ -399,7 +415,11 @@ public class BoardChecker {
         });
         // A partial list counts no misses, so it can't tell whether a job it left out is counting them.
         boolean settled = listed.complete() ? applied.misses().settled() : last != null && last.settled();
-        lastLists.put(board.id(), new LastList(ids, listed.complete(), settled, now, now));
+        if (leftOut) {
+            lastLists.remove(board.id()); // the jobs describing left out aren't stored: compare in full next time
+        } else {
+            lastLists.put(board.id(), new LastList(ids, listed.complete(), settled, now, now));
+        }
 
         // 5. After commit: announce.
         publishDiscovered(board, applied.inserted());

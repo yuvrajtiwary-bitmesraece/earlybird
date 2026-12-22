@@ -393,6 +393,29 @@ public class BoardRepository {
     }
 
     /**
+     * A 429 (issue #226): counted and backed off like {@link #recordFailure}, but never the failure that turns the
+     * board off. Workday's limit is on our address across all its sites, so the board that met it had done nothing
+     * wrong, and turning it off closed all its jobs and made its next check a baseline that announces nothing
+     * (Cushman &amp; Wakefield, 2026-12-19). The count stops one short of {@value #DISABLE_AFTER_FAILURES}, so a board
+     * that's really gone still stops at its next other failure, and the backoff stays at most an hour.
+     */
+    public void recordRateLimited(long id, Instant now, String error) {
+        jdbc.sql("""
+                        update boards set last_checked_at = :now,
+                            consecutive_failures = least(consecutive_failures + 1, :most),
+                            last_error = :error, next_check_at = :now + make_interval(secs => least(:maxBackoff,
+                                check_interval_s * power(2, least(consecutive_failures, 10))::int))
+                        where id = :id
+                        """)
+                .param("now", Sql.ts(now))
+                .param("most", DISABLE_AFTER_FAILURES - 1)
+                .param("error", truncate(error))
+                .param("maxBackoff", MAX_BACKOFF_SECONDS)
+                .param("id", id)
+                .update();
+    }
+
+    /**
      * A board that had jobs answered "0 jobs": counted as a failure (same backoff) and ignored until it repeats
      * 3 times.
      *

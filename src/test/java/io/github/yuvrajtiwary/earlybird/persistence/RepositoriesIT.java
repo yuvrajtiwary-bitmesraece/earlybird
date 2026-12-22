@@ -414,6 +414,35 @@ class RepositoriesIT {
         assertThat(back.etag()).isNull();
     }
 
+    /**
+     * Issue #226: 429s back a board off like any failure but never turn it off; their count stops one short, so the
+     * board's next other failure still does.
+     */
+    @Test
+    void rateLimitedChecksBackOffButNeverTurnABoardOff() {
+        Board board = newBoard();
+        Instant now = Instant.parse("2026-11-27T08:00:00Z");
+        boards.recordSuccess(board.id(), now.minusSeconds(86_400), 12, "full:2026-11-26");
+        long[] expectedWaits = {180, 360, 720, 1440, 2880, 3600, 3600};
+        for (long wait : expectedWaits) {
+            boards.recordRateLimited(board.id(), now, "429 Too Many Requests");
+            Board b = boards.findById(board.id()).orElseThrow();
+            assertThat(java.time.Duration.between(now, b.nextCheckAt()).toSeconds()).isEqualTo(wait);
+        }
+        for (int i = expectedWaits.length; i < BoardRepository.DISABLE_AFTER_FAILURES + 5; i++) {
+            boards.recordRateLimited(board.id(), now, "429 Too Many Requests");
+        }
+
+        Board limited = boards.findById(board.id()).orElseThrow();
+        assertThat(limited.enabled()).isTrue();
+        assertThat(limited.consecutiveFailures()).isEqualTo(BoardRepository.DISABLE_AFTER_FAILURES - 1);
+        assertThat(limited.lastError()).isEqualTo("429 Too Many Requests");
+        assertThat(limited.etag()).as("its full-list day is kept").isEqualTo("full:2026-11-26");
+        assertThat(boards.findDue(now.plusSeconds(3600))).extracting(Board::id).contains(board.id());
+
+        assertThat(boards.recordFailure(board.id(), now, "404 Not Found")).as("the next other failure").isTrue();
+    }
+
     /** Issue #124: a board its source didn't ask, during a pause after a 429, waits for the pause and nothing else. */
     @Test
     void aDeferredBoardIsDueWhenThePauseEndsAndKeepsItsFailureCount() {

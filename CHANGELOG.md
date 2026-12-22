@@ -152,6 +152,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   found within 6 hours instead of up to a day later. They sort below the newest page, so only a full India list
   finds them, and that list is now read every 6 hours instead of once a day
   ([#224](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/224)).
+- Big Workday sites (Hitachi, JLL, Micron, Amgen, PTC, Wells Fargo, Northern Trust and others) no longer get
+  stuck. A full list or a batch of new jobs that Workday cut short with a 429 used to be thrown away and started
+  again at the next check, for days, so those sites' new jobs never arrived and the boards headed for being turned
+  off. The pages and descriptions already read are now kept and the next check goes on from there. Workday calls
+  also slow down after a 429 and speed up again as Workday keeps answering, a tick checks one Workday board at a
+  time, and 429s alone no longer turn a board off (which closed all its jobs) ([#226](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/226)).
 - `--validate-boards` no longer counts the word "in" or Indiana's "IN" as India, and counts every city EarlyBird
   knows, as production does ([#171](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/171)).
 - A job list whose connection breaks while it is being read is retried as a network error, instead of failing
