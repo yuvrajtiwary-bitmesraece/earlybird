@@ -148,6 +148,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#217](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/217)).
 
 ### Fixed
+- A small crafted resume PDF can no longer crash the bot. PDFBox keeps an object for every character it reads, and
+  the 15,000-character cap only trimmed the finished text, so a few KB of PDF that draw 500,000 characters ran the
+  heap out and the app restarted. Reading now stops at 60,000 characters (about 30 MB at most), and when the 20 s
+  limit gives up on it ([#231](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/231)).
 - Oracle Recruiting Cloud jobs that go live dated days back (Oracle, Honeywell, Emerson, Nokia and others) are
   found within 6 hours instead of up to a day later. They sort below the newest page, so only a full India list
   finds them, and that list is now read every 6 hours instead of once a day
