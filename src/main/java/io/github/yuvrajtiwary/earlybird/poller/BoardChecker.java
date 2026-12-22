@@ -189,6 +189,18 @@ public class BoardChecker {
     }
 
     /**
+     * Records a source's failure; true if it turned the board off. Issue #226: a 429 never does. It backs the board
+     * off like any failure, but the limit it met covers every site of the source, not this board.
+     */
+    private boolean recordFailure(Board board, Instant now, String error, SourceException e) {
+        if (e.kind() == SourceException.Kind.RATE_LIMITED) {
+            boards.recordRateLimited(board.id(), now, error);
+            return false;
+        }
+        return boards.recordFailure(board.id(), now, error);
+    }
+
+    /**
      * After recording a failure: if it was the 20th in a row, the board is now off. Issue #114: that goes to the log
      * only. One company's board going quiet is routine, and a Telegram message about it read like EarlyBird failing.
      */
@@ -304,7 +316,7 @@ public class BoardChecker {
             if (e.kind() == SourceException.Kind.DEFERRED) {
                 return deferred(board, now, e, batch);
             }
-            failed(board, boards.recordFailure(board.id(), now, e.getMessage()), e.getMessage());
+            failed(board, recordFailure(board, now, e.getMessage(), e), e.getMessage());
             return BoardCheckResult.failed(board, e.getMessage());
         }
         if (fetched instanceof FetchResult.NotModified) {
@@ -371,7 +383,7 @@ public class BoardChecker {
                     lastLists.remove(board.id()); // its new jobs aren't stored: compare in full next time
                     return deferred(board, now, e, batch);
                 }
-                failed(board, boards.recordFailure(board.id(), now, "describing new jobs: " + e.getMessage()), e.getMessage());
+                failed(board, recordFailure(board, now, "describing new jobs: " + e.getMessage(), e), e.getMessage());
                 return BoardCheckResult.failed(board, e.getMessage());
             }
         }

@@ -157,6 +157,41 @@ class BoardCheckerTest {
         assertThat(result.failed()).isFalse();
         verify(boards).recordDeferred(Map.of(7L, NOW.plusSeconds(90 + 2 * 180))); // the pause, then board 7's spread
         verify(boards, never()).recordFailure(anyLong(), any(), any());
+        verify(boards, never()).recordRateLimited(anyLong(), any(), any());
+    }
+
+    /**
+     * Issue #226: a 429 backs the board off but can't turn it off. Workday's limit covers all its sites, so the board
+     * that met it hadn't done anything wrong; turning it off closed every job it had open.
+     */
+    @Test
+    void a429BacksTheBoardOffButNeverTurnsItOff() {
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean()))
+                .thenThrow(new SourceException(Kind.RATE_LIMITED, 429, "429 Too Many Requests: acme"));
+
+        BoardCheckResult result = checker.check(checkedBefore);
+
+        assertThat(result.failed()).isTrue();
+        verify(boards).recordRateLimited(7, NOW, "429 Too Many Requests: acme");
+        verify(boards, never()).recordFailure(anyLong(), any(), any());
+        verify(postings, never()).closeAllOpen(anyLong(), any());
+    }
+
+    @Test
+    void a429WhileDescribingNewJobsAlsoNeverTurnsTheBoardOff() {
+        SourceJob fresh = new SourceJob("R9", "Engineer", "https://acme/job/R9", "Pune, India", List.of(), NOW, null);
+        when(sources.get(Source.WORKDAY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean()))
+                .thenReturn(new FetchResult.Jobs(List.of(fresh), "full:2026-12-02", false));
+        when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
+        when(workday.describe(anyString(), anyList()))
+                .thenThrow(new SourceException(Kind.RATE_LIMITED, 429, "429 Too Many Requests: acme"));
+
+        assertThat(checker.check(checkedBefore).failed()).isTrue();
+
+        verify(boards).recordRateLimited(7, NOW, "describing new jobs: 429 Too Many Requests: acme");
+        verify(boards, never()).recordFailure(anyLong(), any(), any());
     }
 
     /**
@@ -206,6 +241,7 @@ class BoardCheckerTest {
         assertThat(result.outcome()).isEqualTo(BoardCheckResult.Outcome.DEFERRED);
         verify(boards).recordDeferred(Map.of(7L, NOW.plusSeconds(90 + 2 * 180))); // the pause, then board 7's spread
         verify(boards, never()).recordFailure(anyLong(), any(), any());
+        verify(boards, never()).recordRateLimited(anyLong(), any(), any());
         verify(transaction, never()).execute(any()); // nothing written: the jobs stay new for the next check
     }
 
