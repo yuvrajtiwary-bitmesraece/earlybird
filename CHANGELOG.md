@@ -148,6 +148,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#217](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/217)).
 
 ### Fixed
+- Oracle Recruiting Cloud jobs that go live dated days back (Oracle, Honeywell, Emerson, Nokia and others) are
+  found within 6 hours instead of up to a day later. They sort below the newest page, so only a full India list
+  finds them, and that list is now read every 6 hours instead of once a day
+  ([#224](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/224)).
 - `--validate-boards` no longer counts the word "in" or Indiana's "IN" as India, and counts every city EarlyBird
   knows, as production does ([#171](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/171)).
 - A job list whose connection breaks while it is being read is retried as a network error, instead of failing
