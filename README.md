@@ -206,7 +206,7 @@ Read-only and no login, in the bot's navy and alpenglow look. The only JavaScrip
 - **Crashes are visible (issue #54).**
   - Every start of the app is recorded in `app_runs`, and a graceful shutdown marks its run stopped. Five minutes after a start (past a deploy's overlap), a previous run that never stopped means the process died (out of memory, killed). The admin hears so, at most once a day.
   - A tick still `running` 10 minutes after it started is marked `failed` (issue #7).
-  - `/actuator/prometheus` answers only with `Authorization: Bearer $METRICS_TOKEN`, and 404 when it's unset. It includes `process_memory_rss_bytes`, the resident memory a container's limit counts.
+  - `/actuator/prometheus` answers only with `Authorization: Bearer $METRICS_TOKEN`, and 404 when it's unset. It includes `process_memory_rss_bytes`, the resident memory a container's limit counts, and `earlybird_source_calls_total{platform,outcome}` with `earlybird_source_body_bytes_total{platform}`: every call to a job board, by platform (`myworkdayjobs.com`, `greenhouse.io`...), and what it sent back (issue #233).
 - **Retention:** closed postings after 60 days, alerts after 180, processed events after 7, Telegram updates after 2, ticks after 30, and untagged descriptions after 7.
 
 ## Tests
