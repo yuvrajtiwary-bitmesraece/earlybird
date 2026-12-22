@@ -93,4 +93,38 @@ class TickServiceTest {
         assertThat(mostWorkday.get()).isEqualTo(1);
         assertThat(mostAll.get()).isBetween(2, TickService.MAX_CONCURRENT_BOARDS);
     }
+
+    /**
+     * Workday's boards take their turns longest-without-a-good-check first, never-checked boards before all, so a
+     * tick that runs out of time leaves the freshest ones for the next. Results keep the order they came in.
+     */
+    @Test
+    void workdaysStalestBoardsGoFirstAndTheRestWaitWhenTimeRunsOut() {
+        Instant t = Instant.parse("2026-12-22T10:00:00Z");
+        Instant[] lastSuccess = {t.minusSeconds(600), null, t.minusSeconds(30_000), t.minusSeconds(60), t.minusSeconds(9_000)};
+        List<Board> due = new java.util.ArrayList<>();
+        for (int i = 0; i < lastSuccess.length; i++) {
+            due.add(new Board(i + 1, Source.WORKDAY, "w" + (i + 1), "Co", true, 1800, null, lastSuccess[i],
+                    lastSuccess[i], 0, null, null, Instant.EPOCH, 0, null));
+        }
+        due.add(new Board(99, Source.GREENHOUSE, "g", "Co", true, 900, null, t, t, 0, null, null, Instant.EPOCH, 0,
+                null));
+        List<Long> order = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong();
+
+        List<BoardCheckResult> results = TickService.checkWithin(due, board -> {
+            if (board.source() == Source.WORKDAY) {
+                order.add(board.id());
+                clock.addAndGet(10); // each Workday check takes 10 of the tick's 30
+            }
+            return BoardCheckResult.notModified(board);
+        }, clock::get, 25);
+
+        assertThat(order).containsExactly(2L, 3L, 5L); // never checked, 30,000 s, 9,000 s; then time ran out
+        assertThat(results).extracting(BoardCheckResult::boardId).containsExactly(1L, 2L, 3L, 4L, 5L, 99L);
+        assertThat(results).extracting(BoardCheckResult::outcome).containsExactly(
+                BoardCheckResult.Outcome.DEFERRED, BoardCheckResult.Outcome.NOT_MODIFIED,
+                BoardCheckResult.Outcome.NOT_MODIFIED, BoardCheckResult.Outcome.DEFERRED,
+                BoardCheckResult.Outcome.NOT_MODIFIED, BoardCheckResult.Outcome.NOT_MODIFIED);
+    }
 }
