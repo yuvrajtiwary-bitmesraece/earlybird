@@ -146,7 +146,8 @@ public class PostingRepository {
      *   <li>If the list is the board's whole list, its open postings that aren't listed get one more miss, and close at
      *       {@code closeAfterMisses}. A partial list (Workday's newest jobs, issue #110) closes nothing.</li>
      * </ul>
-     * One statement does both, so it can't half-apply; the two never write the same row.
+     * One statement does both, so it can't half-apply; the two never write the same row. The ids are cast where
+     * they're read: {@code any((select ...))} would read the subquery as rows of arrays, not as the array.
      */
     public Misses markListed(long boardId, Collection<String> externalIds, boolean complete, Instant now,
             int closeAfterMisses) {
@@ -154,14 +155,14 @@ public class PostingRepository {
                         with listed as (select cast(:ids as text[]) as ids),
                         seen as (
                             update postings set last_seen_at = :now, missing_count = 0, closed_at = null
-                            where board_id = :b and external_id = any((select ids from listed))
+                            where board_id = :b and external_id = any(cast((select ids from listed) as text[]))
                               and (missing_count <> 0 or closed_at is not null or last_seen_at < :stale)
                         ),
                         missed as (
                             update postings set missing_count = missing_count + 1,
                                 closed_at = case when missing_count + 1 >= :closeAfter then :now end
                             where :complete and board_id = :b and closed_at is null
-                              and not (external_id = any((select ids from listed)))
+                              and not (external_id = any(cast((select ids from listed) as text[])))
                             returning id, closed_at
                         )
                         select id, closed_at is not null as closed from missed
