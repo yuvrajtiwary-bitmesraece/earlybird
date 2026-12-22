@@ -44,7 +44,8 @@ import tools.jackson.core.exc.JacksonIOException;
  *   <li>No cookies, except from {@link #withCookies()}, for sites that expect a session (Eightfold, issue #118).
  *   <li>Every request is counted as {@code earlybird.source.calls}, by platform (the host's last two labels, so
  *       all Workday tenants count as {@code myworkdayjobs.com}) and outcome, so the outbound traffic each platform
- *       costs can be read off {@code /actuator/prometheus}.
+ *       costs can be read off {@code /actuator/prometheus}. The body bytes read (after gzip is undone) are counted
+ *       as {@code earlybird.source.body.bytes} by platform.
  * </ul>
  */
 public final class SourceHttp {
@@ -254,8 +255,12 @@ public final class SourceHttp {
                             return new Result.NotModified<T>();
                         }
                         if (status.is2xxSuccessful()) {
-                            try (InputStream body = new LimitedInputStream(response.getBody(), MAX_BODY_BYTES)) {
+                            var body = new LimitedInputStream(response.getBody(), MAX_BODY_BYTES);
+                            try (body) {
                                 return new Result.Ok<>(reader.read(body), response.getHeaders().getETag());
+                            } finally {
+                                meters.counter("earlybird.source.body.bytes", "platform", platformOf(uri.getHost()))
+                                        .increment(body.count);
                             }
                         }
                         throw failure(status, response.getHeaders(), uri);

@@ -76,6 +76,8 @@ class SourceHttpTest {
         assertThat(calls(meters, "localhost", "server_error")).isEqualTo(3); // the first try and both retries
         assertThat(calls(meters, "localhost", "rate_limited")).isEqualTo(1);
         assertThat(calls(meters, "localhost", "error")).isEqualTo(1);
+        assertThat(meters.get("earlybird.source.body.bytes").tag("platform", "localhost").counter().count())
+                .isEqualTo(4); // "{}" twice; the reader that threw read nothing
     }
 
     @Test
