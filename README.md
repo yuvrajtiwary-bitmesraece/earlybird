@@ -159,7 +159,7 @@ If a setting is missing or wrong, startup stops with a list of every problem, ea
 
 ## Website and public API
 
-Read-only and no login, in the bot's navy and alpenglow look. The only JavaScript is a 20-line script on `/live` (issue #94) that applies filters as they change and refreshes the list without wiping a half-typed search. Without it, the page still works. Times are shown in IST.
+Read-only and no login, in the bot's navy and alpenglow look. The only JavaScript is a short script on `/live` (issue #94) that applies filters as they change and refreshes the list without wiping a half-typed search: every 3 minutes, as often as boards are checked, and not after 30 minutes without a click, key or scroll (issue #234). Without it, the page still works. Times are shown in IST.
 
 **Limits (issue #56).** The service runs on Render's free plan, which suspends it past 5 GB of outbound traffic a month. So:
 - **Per address:** pages and the API allow a burst of 60, then 1 a second. Card and logo images allow a burst of 30, then 1 every 10 seconds. Over that: `429` with `Retry-After`. Telegram's preview fetcher, which downloads each new card and logo, skips the image limit but counts toward the daily budget, so a burst of alerts keeps its logos.
@@ -175,7 +175,7 @@ Read-only and no login, in the bot's navy and alpenglow look. The only JavaScrip
 | Page | Shows |
 |---|---|
 | `/` | the pitch with Get alerts on Telegram, Browse live jobs and Explore Fledgling, an example alert, live numbers (new postings in 24 h, open tech roles, p95 delivery time), the 5 newest tech jobs, a feature grid, 4 steps, and Fledgling for practicing the interview |
-| `/live` | the newest open postings, 100 a page with older pages behind (issue #169), with each company's logo (or its role's icon), filtered by role, place (India, remote), level (fresher-friendly, internships, junior, mid-level, senior, staff and above) and a search: `?role=backend&where=india&level=fresher&q=java`. Every job has a **Practice** link to a Fledgling mock interview for it. The first page refreshes every minute |
+| `/live` | the newest open postings, 100 a page with older pages behind (issue #169), with each company's logo (or its role's icon), filtered by role, place (India, remote), level (fresher-friendly, internships, junior, mid-level, senior, staff and above) and a search: `?role=backend&where=india&level=fresher&q=java`. Every job has a **Practice** link to a Fledgling mock interview for it. The first page refreshes every 3 minutes while it's being used |
 | `/stats` | 14 days of postings and alerts (SVG bars), p50/p95 latency, alert relevance, top hiring companies, top skills in fresher-friendly jobs |
 | `/status` | database, Redis and Kafka status, the last successful check, Gemini budget left |
 | `/privacy` | what's stored, Gemini processing, retention, `/delete` |
