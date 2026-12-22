@@ -10,7 +10,7 @@ import io.github.yuvrajtiwary.earlybird.config.EarlyBirdProperties;
 import io.github.yuvrajtiwary.earlybird.config.Role;
 import io.github.yuvrajtiwary.earlybird.enrich.GeminiBudget;
 import io.github.yuvrajtiwary.earlybird.events.KafkaMonitor;
-import io.github.yuvrajtiwary.earlybird.ops.DistributedLock;
+import io.github.yuvrajtiwary.earlybird.ops.InternalJobs;
 import io.github.yuvrajtiwary.earlybird.persistence.AlertRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.BotSessionRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.OpsStatsRepository;
@@ -82,8 +82,8 @@ class TelegramConfig {
         @Bean
         AdminCommands adminCommands(TelegramApi api, OpsStatsRepository stats, ObjectProvider<GeminiBudget> budget,
                 ObjectProvider<TickService> ticks, ObjectProvider<KafkaMonitor> kafka, ObjectProvider<RedisGuard> redis,
-                ObjectProvider<MeterRegistry> metrics, DistributedLock lock, RateLimiter rateLimiter, Clock clock) {
-            return new AdminCommands(api, stats, budget, ticks, kafka, redis, metrics, lock, rateLimiter, clock);
+                ObjectProvider<MeterRegistry> metrics, InternalJobs jobs, RateLimiter rateLimiter, Clock clock) {
+            return new AdminCommands(api, stats, budget, ticks, kafka, redis, metrics, jobs, rateLimiter, clock);
         }
 
         @Bean

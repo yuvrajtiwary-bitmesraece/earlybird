@@ -1,12 +1,17 @@
 package io.github.yuvrajtiwary.earlybird.telegram;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -16,10 +21,12 @@ import io.github.yuvrajtiwary.earlybird.common.redis.RedisGuard;
 import io.github.yuvrajtiwary.earlybird.enrich.GeminiBudget;
 import io.github.yuvrajtiwary.earlybird.events.KafkaMonitor;
 import io.github.yuvrajtiwary.earlybird.ops.DistributedLock;
+import io.github.yuvrajtiwary.earlybird.ops.InternalJobs;
 import io.github.yuvrajtiwary.earlybird.persistence.OpsStatsRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.TickRepository;
 import io.github.yuvrajtiwary.earlybird.poller.TickService;
 import io.github.yuvrajtiwary.earlybird.telegram.api.TelegramApi;
+import io.github.yuvrajtiwary.earlybird.telegram.api.TelegramException;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.TimeGauge;
@@ -30,6 +37,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,7 +53,7 @@ class AdminCommandsTest {
 
     private final TelegramApi api = mock(TelegramApi.class);
     private final OpsStatsRepository stats = mock(OpsStatsRepository.class);
-    private final DistributedLock lock = mock(DistributedLock.class);
+    private final InternalJobs jobs = mock(InternalJobs.class);
     private final RateLimiter rateLimiter = mock(RateLimiter.class);
 
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
@@ -146,12 +154,13 @@ class AdminCommandsTest {
     void tickRefusesWhenATickIsAlreadyRunning() {
         TickService ticks = mock(TickService.class);
         when(rateLimiter.tryAcquire(eq("admin:tick"), any(Bandwidth.class))).thenReturn(Duration.ZERO);
-        when(lock.tryAcquire(any(), any())).thenReturn(Optional.empty());
+        when(jobs.claim(InternalJobs.Job.TICK)).thenReturn(Optional.empty());
         AdminCommands commands = commands(null, ticks, null, null);
 
         commands.tick(42);
 
-        assertThat(textSent()).isEqualTo("A tick is already running.");
+        assertThat(textSent()).isEqualTo("A tick is already running, or the app is shutting down.");
+        verify(ticks, never()).runTick();
     }
 
     /** Issue #207: if the "started" message fails, the tick never runs, so its lock is released at once. */
@@ -159,16 +168,83 @@ class AdminCommandsTest {
     void aTickThatCannotSayItStartedGivesBackTheLock() {
         TickService ticks = mock(TickService.class);
         when(rateLimiter.tryAcquire(eq("admin:tick"), any(Bandwidth.class))).thenReturn(Duration.ZERO);
-        DistributedLock.Handle handle = mock(DistributedLock.Handle.class);
-        when(lock.tryAcquire(any(), any())).thenReturn(Optional.of(handle));
-        when(api.sendMessage(eq(42L), org.mockito.ArgumentMatchers.anyString(), isNull()))
-                .thenThrow(new io.github.yuvrajtiwary.earlybird.telegram.api.TelegramException(502, "Bad Gateway", null));
+        InternalJobs.Claim claim = mock(InternalJobs.Claim.class);
+        when(jobs.claim(InternalJobs.Job.TICK)).thenReturn(Optional.of(claim));
+        when(api.sendMessage(eq(42L), anyString(), isNull())).thenThrow(new TelegramException(502, "Bad Gateway", null));
         AdminCommands commands = commands(null, ticks, null, null);
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> commands.tick(42))
-                .isInstanceOf(io.github.yuvrajtiwary.earlybird.telegram.api.TelegramException.class);
-        verify(handle).close();
-        verify(ticks, org.mockito.Mockito.never()).runTick();
+        assertThatThrownBy(() -> commands.tick(42)).isInstanceOf(TelegramException.class);
+        verify(claim).close();
+        verify(ticks, never()).runTick();
+    }
+
+    @Test
+    void aTickReportsItsSummaryThenGivesBackItsClaim() {
+        TickService ticks = mock(TickService.class);
+        when(ticks.runTick()).thenReturn(new TickService.TickSummary(17, 40, 2, 30, 9, 1, Duration.ofSeconds(45),
+                TickRepository.Status.OK));
+        when(rateLimiter.tryAcquire(eq("admin:tick"), any(Bandwidth.class))).thenReturn(Duration.ZERO);
+        InternalJobs.Claim claim = mock(InternalJobs.Claim.class);
+        when(jobs.claim(InternalJobs.Job.TICK)).thenReturn(Optional.of(claim));
+
+        commands(null, ticks, null, null).tick(42);
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> verify(claim).close());
+        verify(api).sendMessage(42L, "⏱ Tick started…", null);
+        verify(api).sendMessage(42L, "✅ Tick #17: 40 boards (30 unchanged, 2 failed), 9 new, 1 closed, 45 s", null);
+    }
+
+    /**
+     * The manual tick takes its lock through {@link InternalJobs}, so it follows the shutdown rules of QStash's ticks
+     * (issue #228): none starts on an instance that's shutting down, where it would hold the lock the next one needs.
+     */
+    @Test
+    void noManualTickStartsOnceShutdownBegins() {
+        TickService ticks = mock(TickService.class);
+        when(rateLimiter.tryAcquire(eq("admin:tick"), any(Bandwidth.class))).thenReturn(Duration.ZERO);
+        DistributedLock lock = mock(DistributedLock.class);
+        InternalJobs realJobs = new InternalJobs(lock, provider(ticks), provider(null), provider(null));
+        realJobs.onClose();
+
+        commands(null, ticks, null, null, realJobs).tick(42);
+
+        assertThat(textSent()).isEqualTo("A tick is already running, or the app is shutting down.");
+        verify(lock, never()).tryAcquire(anyString(), any());
+        verify(ticks, never()).runTick();
+    }
+
+    /**
+     * A manual tick still running when shutdown begins gives its lock back then, as QStash's ticks do, so the next
+     * instance needn't wait out the lease (issue #228). The tick ending later doesn't release it again.
+     */
+    @Test
+    void aManualTickStillRunningGivesBackItsLockWhenShutdownBegins() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        TickService ticks = mock(TickService.class);
+        doAnswer(call -> {
+            started.countDown();
+            finish.await(5, TimeUnit.SECONDS);
+            return new TickService.TickSummary(1, 0, 0, 0, 0, 0, Duration.ZERO, TickRepository.Status.OK);
+        }).when(ticks).runTick();
+        when(rateLimiter.tryAcquire(eq("admin:tick"), any(Bandwidth.class))).thenReturn(Duration.ZERO);
+        DistributedLock lock = mock(DistributedLock.class);
+        DistributedLock.Handle handle = mock(DistributedLock.Handle.class);
+        when(lock.tryAcquire(eq("tick"), any())).thenReturn(Optional.of(handle));
+        InternalJobs realJobs = new InternalJobs(lock, provider(ticks), provider(null), provider(null));
+
+        commands(null, ticks, null, null, realJobs).tick(42);
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        try {
+            realJobs.onClose();
+            verify(handle).close();
+        } finally {
+            finish.countDown();
+        }
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                verify(api).sendMessage(eq(42L), org.mockito.ArgumentMatchers.startsWith("✅ Tick #1"), isNull()));
+        verify(handle).close(); // once only
     }
 
     @Test
@@ -217,8 +293,13 @@ class AdminCommandsTest {
     }
 
     private AdminCommands commands(GeminiBudget gemini, TickService ticks, KafkaMonitor kafka, RedisGuard redis) {
+        return commands(gemini, ticks, kafka, redis, jobs);
+    }
+
+    private AdminCommands commands(GeminiBudget gemini, TickService ticks, KafkaMonitor kafka, RedisGuard redis,
+            InternalJobs internalJobs) {
         return new AdminCommands(api, stats, provider(gemini), provider(ticks), provider(kafka), provider(redis),
-                provider(null), lock, rateLimiter, CLOCK);
+                provider(null), internalJobs, rateLimiter, CLOCK);
     }
 
     private void uptime(double minutes) {

@@ -21,7 +21,8 @@ import org.springframework.core.annotation.Order;
 /**
  * The three timed jobs (spec 3.3), each behind its own lock so a run that's still going makes the next one skip
  * rather than overlap. Started either by QStash through {@code /internal/*} (production) or by the internal
- * scheduler (local development), through the same code.
+ * scheduler (local development), through the same code. The bot's {@code /admin_tick} runs the tick itself, under a
+ * {@link #claim} that follows the same lock rules.
  *
  * <p>Issue #137: when the app shuts down, it releases the locks its runs hold. A run cut short by a deploy or a
  * restart used to keep its lock for the whole lease, 10 minutes for a tick, so the next instance skipped every tick
@@ -143,6 +144,42 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
     }
 
     /**
+     * A job's lock, held by a caller that runs the job itself: the bot's {@code /admin_tick}, which reports the tick's
+     * summary. Released at most once, by {@link #close()} or by shutdown, whichever comes first.
+     */
+    public interface Claim extends AutoCloseable {
+        /** Stops renewing the lease and gives the lock back. */
+        @Override
+        void close();
+    }
+
+    /**
+     * Takes the job's lock for a caller that runs the job itself, under the same rules as {@link #start}: none once
+     * shutdown has begun, the lock given back at shutdown, and its lease renewed until the claim is closed. Empty if
+     * another run holds the lock, or the app is shutting down.
+     */
+    public Optional<Claim> claim(Job job) {
+        Optional<DistributedLock.Handle> taken = take(job);
+        if (taken.isEmpty()) {
+            return Optional.empty();
+        }
+        DistributedLock.Handle handle = taken.get();
+        LeaseKeeper lease = LeaseKeeper.keep(job.lockName(), handle, job.lease(), renewalFor(job));
+        return Optional.of(() -> {
+            // Renewing stops before the lock is given back, as in run().
+            try {
+                lease.close();
+            } finally {
+                try {
+                    handle.close();
+                } finally {
+                    held.remove(handle);
+                }
+            }
+        });
+    }
+
+    /**
      * Takes the job's lock and registers it for release at shutdown before any run starts, so a shutdown can't miss
      * it. Empty if another run holds it, or once shutdown has begun (issue #228): a run started on a closing instance
      * would hold the lock the next instance needs.
@@ -170,14 +207,17 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
 
     private void run(Job job, Runnable work, DistributedLock.Handle handle) {
         // Closed in reverse order: renewing stops before the lock is given back.
-        Duration every = renewEvery != null ? renewEvery : LeaseKeeper.renewalOf(job.lease());
-        try (handle; var lease = LeaseKeeper.keep(job.lockName(), handle, job.lease(), every)) {
+        try (handle; var lease = LeaseKeeper.keep(job.lockName(), handle, job.lease(), renewalFor(job))) {
             work.run();
         } catch (RuntimeException e) {
             log.error("{} failed", job.lockName(), e);
         } finally {
             held.remove(handle);
         }
+    }
+
+    private Duration renewalFor(Job job) {
+        return renewEvery != null ? renewEvery : LeaseKeeper.renewalOf(job.lease());
     }
 
     /**
