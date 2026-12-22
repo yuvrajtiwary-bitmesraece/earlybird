@@ -61,11 +61,35 @@ class SocketTrafficTest {
         assertThat(SocketTraffic.peer("", null)).isEqualTo(Peer.OTHER);
     }
 
+    /** Aiven names only the bootstrap address and hands out its brokers as IP addresses (issue #249). */
+    @Test
+    void aNamelessAddressOnKafkasPortIsKafka() {
+        var traffic = new SocketTraffic("kafka-abc-project.e.aivencloud.com:23456");
+        assertThat(traffic.peer("35.200.1.2", "35.200.1.2", 23456)).isEqualTo(Peer.KAFKA);
+        assertThat(traffic.peer("", "35.200.1.2", 23456)).isEqualTo(Peer.KAFKA);
+        assertThat(traffic.peer("kafka-abc-project.e.aivencloud.com", "35.200.1.1", 23456)).isEqualTo(Peer.KAFKA);
+        // a named host on that port is still what its name says, and another port isn't Kafka
+        assertThat(traffic.peer("careers.qualcomm.com", "1.2.3.4", 23456)).isEqualTo(Peer.OTHER);
+        assertThat(traffic.peer("35.200.1.2", "35.200.1.2", 443)).isEqualTo(Peer.OTHER);
+        // an accepted connection from a private address stays an answer
+        assertThat(traffic.peer("10.1.2.3", "10.1.2.3", 23456)).isEqualTo(Peer.ANSWERS);
+        assertThat(new SocketTraffic("").peer("35.200.1.2", "35.200.1.2", 23456)).isEqualTo(Peer.OTHER);
+    }
+
+    @Test
+    void bootstrapPortsAreReadFromTheServerList() {
+        assertThat(SocketTraffic.ports("a.example.com:23456, b.example.com:23457")).containsExactlyInAnyOrder(23456, 23457);
+        assertThat(SocketTraffic.ports("[::1]:9092")).containsExactly(9092);
+        assertThat(SocketTraffic.ports("noport, x:0, y:70000, z:abc")).isEmpty();
+        assertThat(SocketTraffic.ports("")).isEmpty();
+        assertThat(SocketTraffic.ports(null)).isEmpty();
+    }
+
     @Test
     void nothingIsCountedForAnEmptyWrite() {
-        var traffic = new SocketTraffic();
-        traffic.count("api.telegram.org", "1.2.3.4", 0);
-        traffic.count("api.telegram.org", "1.2.3.4", 120);
+        var traffic = new SocketTraffic("");
+        traffic.count("api.telegram.org", "1.2.3.4", 443, 0);
+        traffic.count("api.telegram.org", "1.2.3.4", 443, 120);
 
         assertThat(traffic.bytes(Peer.TELEGRAM)).isEqualTo(120);
         var registry = new SimpleMeterRegistry();
@@ -82,7 +106,7 @@ class SocketTrafficTest {
      */
     @Test
     void realSocketWritesAreCountedByPeer() throws Exception {
-        var traffic = new SocketTraffic();
+        var traffic = new SocketTraffic("");
         var registry = new SimpleMeterRegistry();
         traffic.bindTo(registry);
         traffic.start();
