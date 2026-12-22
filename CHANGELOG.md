@@ -362,6 +362,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
 - Telegram messages longer than 4,096 visible characters are now truncated without breaking HTML tags, entities or
   Unicode characters; any remaining open tags are closed in the correct order
   ([#84](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/84)).
+- The evening digest no longer loses jobs. A message that fails for a reason that may pass (a Telegram 5xx, a
+  network error, a 429) is tried twice more, after 2 and 10 seconds; it used to be dropped with that day's jobs. An
+  error for one person no longer ends the run for everyone after them, and a run that starts later than the day
+  before still sees every job since the last one ([#239](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/239)).
 
 ## [1.3.0] - 2026-11-30
 

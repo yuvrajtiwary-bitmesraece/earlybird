@@ -64,10 +64,14 @@ class AlertsConfig {
                 List.of(Duration.ofSeconds(1), Duration.ofSeconds(5)));
     }
 
+    /**
+     * A failed digest message is tried twice more, after 2 and 10 s: the run is once a day, so a passing Telegram or
+     * network error used to cost the user that day's digest. Short enough for 0.1 CPU and the digest lock's lease.
+     */
     @Bean
     DigestService digestService(AlertRepository alerts, UserRepository users, TelegramApi telegram,
             RateLimiter localRateLimiter, AlertFormatter formatter, Clock clock, Cards cards) {
         return new DigestService(alerts, users, telegram, localRateLimiter, formatter, clock,
-                cards.url(Cards.Card.DIGEST));
+                cards.url(Cards.Card.DIGEST), List.of(Duration.ofSeconds(2), Duration.ofSeconds(10)));
     }
 }
