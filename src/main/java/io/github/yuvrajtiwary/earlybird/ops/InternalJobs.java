@@ -97,6 +97,8 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
     /** How often a run renews its lease: a third of it, or sooner in tests. */
     private final Duration renewEvery;
     private volatile boolean running;
+    /** Set when shutdown begins: no new runs from then on. */
+    private volatile boolean closing;
 
     public InternalJobs(DistributedLock lock, ObjectProvider<TickService> ticks, ObjectProvider<DigestService> digests,
             ObjectProvider<MaintenanceService> maintenance) {
@@ -118,9 +120,8 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
         if (work == null) {
             return Start.NOT_HERE;
         }
-        Optional<DistributedLock.Handle> handle = lock.tryAcquire(job.lockName(), job.lease());
+        Optional<DistributedLock.Handle> handle = take(job);
         if (handle.isEmpty()) {
-            log.info("{} skipped: the previous run is still going", job.lockName());
             return Start.SKIPPED;
         }
         Thread.ofVirtual().name("job-" + job.lockName()).start(() -> run(job, work, handle.get()));
@@ -133,18 +134,41 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
         if (work == null) {
             return Start.NOT_HERE;
         }
-        Optional<DistributedLock.Handle> handle = lock.tryAcquire(job.lockName(), job.lease());
+        Optional<DistributedLock.Handle> handle = take(job);
         if (handle.isEmpty()) {
-            log.info("{} skipped: the previous run is still going", job.lockName());
             return Start.SKIPPED;
         }
         run(job, work, handle.get());
         return Start.STARTED;
     }
 
-    private void run(Job job, Runnable work, DistributedLock.Handle lockHandle) {
-        DistributedLock.Handle handle = onceOnly(lockHandle);
+    /**
+     * Takes the job's lock and registers it for release at shutdown before any run starts, so a shutdown can't miss
+     * it. Empty if another run holds it, or once shutdown has begun (issue #228): a run started on a closing instance
+     * would hold the lock the next instance needs.
+     */
+    private Optional<DistributedLock.Handle> take(Job job) {
+        if (closing) {
+            log.info("{} skipped: shutting down", job.lockName());
+            return Optional.empty();
+        }
+        Optional<DistributedLock.Handle> taken = lock.tryAcquire(job.lockName(), job.lease());
+        if (taken.isEmpty()) {
+            log.info("{} skipped: the previous run is still going", job.lockName());
+            return Optional.empty();
+        }
+        DistributedLock.Handle handle = onceOnly(taken.get());
         held.add(handle);
+        if (closing) { // shutdown began meanwhile; its release may have missed this one
+            held.remove(handle);
+            handle.close();
+            log.info("{} skipped: shutting down", job.lockName());
+            return Optional.empty();
+        }
+        return Optional.of(handle);
+    }
+
+    private void run(Job job, Runnable work, DistributedLock.Handle handle) {
         // Closed in reverse order: renewing stops before the lock is given back.
         Duration every = renewEvery != null ? renewEvery : LeaseKeeper.renewalOf(job.lease());
         try (handle; var lease = LeaseKeeper.keep(job.lockName(), handle, job.lease(), every)) {
@@ -185,13 +209,15 @@ public class InternalJobs implements SmartLifecycle, DisposableBean {
     }
 
     /**
-     * Issue #228: the first thing shutdown does, before any lifecycle stops: gives back the locks of runs still going.
-     * A run cut short this way may go on for the seconds the process has left; the next instance's run overlapping it
-     * only re-checks boards. Later backstops find nothing left to release.
+     * Issue #228: the first thing shutdown does, before any lifecycle stops: starts no new runs (the web server still
+     * takes requests for a while) and gives back the locks of runs still going. A run cut short this way may go on for
+     * the seconds the process has left; the next instance's run overlapping it only re-checks boards. Later backstops
+     * find nothing left to release.
      */
     @EventListener(ContextClosedEvent.class)
     @Order(Ordered.HIGHEST_PRECEDENCE)
     public void onClose() {
+        closing = true;
         releaseHeld();
     }
 

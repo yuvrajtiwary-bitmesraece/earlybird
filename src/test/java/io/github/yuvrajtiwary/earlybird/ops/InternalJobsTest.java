@@ -3,6 +3,8 @@ package io.github.yuvrajtiwary.earlybird.ops;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.yuvrajtiwary.earlybird.alerts.DigestService;
@@ -180,6 +182,24 @@ class InternalJobsTest {
 
         assertThat(heldWhenTheFirstStopRan).as("the tick lock when the first lifecycle bean stopped").hasValue(false);
         assertThat(lock.releases).as("the later backstops find nothing left").hasValue(1);
+    }
+
+    /**
+     * Issue #228: the web server takes requests for a while after shutdown begins. A tick started then would hold the
+     * lock the next instance needs, so none starts.
+     */
+    @Test
+    void onceShutdownBeginsNoNewRunStartsOrTakesTheLock() {
+        FakeLock lock = new FakeLock();
+        TickService ticks = mock(TickService.class);
+        InternalJobs jobs = new InternalJobs(lock, provider(ticks), provider(null), provider(null));
+
+        jobs.onClose();
+
+        assertThat(jobs.start(InternalJobs.Job.TICK)).isEqualTo(InternalJobs.Start.SKIPPED);
+        assertThat(jobs.runNow(InternalJobs.Job.TICK)).isEqualTo(InternalJobs.Start.SKIPPED);
+        assertThat(lock.owners).isEmpty();
+        verify(ticks, never()).runTick();
     }
 
     /** Issue #228: a run renews its lock while it lasts, and stops once it ends or its lock is given back. */
