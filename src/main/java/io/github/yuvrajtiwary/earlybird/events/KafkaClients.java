@@ -76,10 +76,12 @@ final class KafkaClients {
         c.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         c.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 20);
         c.put(ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG, false);
-        // An idle consumer's fetch waits up to 5 s at the broker (default 0.5 s), but returns as soon as an event
-        // arrives, so latency doesn't change while idle traffic, and CPU on 0.1 CPU, drop tenfold.
-        c.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 5_000);
-        c.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, 10_000); // under a third of the 45 s session timeout
+        // An idle consumer's fetch waits up to 20 s at the broker (default 0.5 s), but returns as soon as an event
+        // arrives, so latency doesn't change while idle traffic, and CPU on 0.1 CPU, drop fortyfold. Issue #222: at
+        // 5 s the four consumers' idle fetches were about 1 MB/h of Render's 5 GB a month. Stays under the 30 s
+        // request timeout, so an idle fetch never times out.
+        c.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 20_000);
+        c.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, 15_000); // a third of the 45 s session timeout
         return c;
     }
 

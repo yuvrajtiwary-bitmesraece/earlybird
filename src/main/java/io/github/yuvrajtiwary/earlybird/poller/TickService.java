@@ -110,8 +110,8 @@ public class TickService {
         List<BoardCheckResult> results = checkAll(boards.findDue(started, MAX_BOARDS_PER_TICK, firstChecksPerTick));
 
         int failed = (int) results.stream().filter(BoardCheckResult::failed).count();
-        int unchanged = (int) results.stream()
-                .filter(r -> r.outcome() == BoardCheckResult.Outcome.NOT_MODIFIED).count();
+        int unchanged = (int) results.stream().filter(r -> r.outcome() == BoardCheckResult.Outcome.NOT_MODIFIED
+                || r.outcome() == BoardCheckResult.Outcome.UNCHANGED).count();
         int deferred = (int) results.stream()
                 .filter(r -> r.outcome() == BoardCheckResult.Outcome.DEFERRED).count();
         int newPostings = results.stream().mapToInt(BoardCheckResult::newPostings).sum();
@@ -150,8 +150,15 @@ public class TickService {
         }
     }
 
+    /** Board writes that need no transaction of their own go out once, after all checks (issue #222). */
     private List<BoardCheckResult> checkAll(List<Board> enabled) {
-        return checkWithin(enabled, checker::check, System::nanoTime, System.nanoTime() + TIME_BUDGET.toNanos());
+        BoardChecker.Batch batch = checker.batch();
+        try {
+            return checkWithin(enabled, board -> checker.check(board, batch), System::nanoTime,
+                    System.nanoTime() + TIME_BUDGET.toNanos());
+        } finally {
+            batch.flush();
+        }
     }
 
     /**

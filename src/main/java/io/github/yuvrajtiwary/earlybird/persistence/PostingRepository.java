@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.namedparam.SqlParameterSource;
@@ -135,50 +136,77 @@ public class PostingRepository {
     }
 
     /**
+     * What one round of miss counting did to a board's open postings.
+     *
+     * @param closed     the postings it closed
+     * @param stillOpen  missed postings that stay open, counting misses. While there are none, no open posting of the
+     *                   board is counting misses, so the next unchanged list has nothing to mark (issue #222)
+     */
+    public record Misses(List<UUID> closed, int stillOpen) {
+
+        public static final Misses NONE = new Misses(List.of(), 0);
+
+        public Misses {
+            closed = List.copyOf(closed);
+        }
+
+        /** No open posting of the board is counting misses after this round. */
+        public boolean settled() {
+            return stillOpen == 0;
+        }
+    }
+
+    /**
      * Open postings that are no longer listed get one more miss; at {@code closeAfterMisses} they close.
      * One statement does both, so it can't half-apply.
-     *
-     * @return ids of the postings closed by this call
      */
-    public List<UUID> markMissing(long boardId, Collection<String> currentExternalIds, Instant now,
-            int closeAfterMisses) {
-        return jdbc.sql("""
+    public Misses markMissing(long boardId, Collection<String> currentExternalIds, Instant now, int closeAfterMisses) {
+        return misses(jdbc.sql("""
                         with missed as (
                             update postings set missing_count = missing_count + 1,
                                 closed_at = case when missing_count + 1 >= :closeAfter then :now end
                             where board_id = :b and closed_at is null and not (external_id = any(:ids))
                             returning id, closed_at
                         )
-                        select id from missed where closed_at is not null
+                        select id, closed_at is not null as closed from missed
                         """)
                 .param("closeAfter", closeAfterMisses)
                 .param("now", Sql.ts(now))
                 .param("b", boardId)
-                .param("ids", Sql.textArray(currentExternalIds))
-                .query(UUID.class)
-                .list();
+                .param("ids", Sql.textArray(currentExternalIds)));
     }
 
     /**
      * A 304 (issue #201): the board's list is the one read last time, so the open jobs it already left out are missing
      * once more. Without this, a removed job waited for the board's next real change to close, and a board that
-     * emptied never closed its jobs. Returns the ids closed now.
+     * emptied never closed its jobs.
      */
-    public List<UUID> markStillMissing(long boardId, Instant now, int closeAfterMisses) {
-        return jdbc.sql("""
+    public Misses markStillMissing(long boardId, Instant now, int closeAfterMisses) {
+        return misses(jdbc.sql("""
                         with missed as (
                             update postings set missing_count = missing_count + 1,
                                 closed_at = case when missing_count + 1 >= :closeAfter then :now end
                             where board_id = :b and closed_at is null and missing_count > 0
                             returning id, closed_at
                         )
-                        select id from missed where closed_at is not null
+                        select id, closed_at is not null as closed from missed
                         """)
                 .param("closeAfter", closeAfterMisses)
                 .param("now", Sql.ts(now))
-                .param("b", boardId)
-                .query(UUID.class)
-                .list();
+                .param("b", boardId));
+    }
+
+    private static Misses misses(JdbcClient.StatementSpec statement) {
+        List<UUID> closed = new ArrayList<>();
+        int[] stillOpen = {0};
+        statement.query((RowCallbackHandler) rs -> {
+            if (rs.getBoolean("closed")) {
+                closed.add(rs.getObject("id", UUID.class));
+            } else {
+                stillOpen[0]++;
+            }
+        });
+        return new Misses(closed, stillOpen[0]);
     }
 
     /**
