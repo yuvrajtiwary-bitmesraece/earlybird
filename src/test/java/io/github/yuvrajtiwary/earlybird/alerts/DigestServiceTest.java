@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -15,6 +16,7 @@ import io.github.yuvrajtiwary.earlybird.common.Ids;
 import io.github.yuvrajtiwary.earlybird.common.RateLimiter;
 import io.github.yuvrajtiwary.earlybird.persistence.AlertRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.AlertRepository.DigestItem;
+import io.github.yuvrajtiwary.earlybird.persistence.AlertRepository.EveningRecipient;
 import io.github.yuvrajtiwary.earlybird.persistence.User;
 import io.github.yuvrajtiwary.earlybird.persistence.UserRepository;
 import io.github.yuvrajtiwary.earlybird.telegram.api.TelegramApi;
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
 
 /** The 20:00 run (spec 3.10), with the database and Telegram faked and retries that don't sleep. */
 class DigestServiceTest {
@@ -45,6 +48,8 @@ class DigestServiceTest {
             List.of(Duration.ofSeconds(2), Duration.ofSeconds(10)), waits::add);
 
     private final DigestItem job = new DigestItem(Ids.newId(), 7, 42, "Backend Engineer", "Acme", "https://x", 80);
+    private final DigestItem other = new DigestItem(Ids.newId(), 8, 43, "Data Analyst", "Initech", "https://y", 70);
+    private final DataAccessResourceFailureException blip = new DataAccessResourceFailureException("connection reset");
 
     @BeforeEach
     void everyoneIsDueTheirEveningMessage() {
@@ -136,5 +141,60 @@ class DigestServiceTest {
         verify(users).releaseEvening(7, TODAY);
         verify(alerts, never()).markSentMany(any(), any());
         verify(alerts, never()).markSkippedMany(any());
+    }
+
+    // ------------------------------------------------------------------------------- one user's error
+
+    /** A database blip for one user used to end the run: nobody after them, no quiet-day notes, no cleanup. */
+    @Test
+    void anErrorForOneUserLeavesTheNextUserTheNotesAndTheCleanup() {
+        when(alerts.digestQueue(any())).thenReturn(List.of(job, other));
+        when(alerts.eveningRecipients(any())).thenReturn(List.of(new EveningRecipient(9, 44, 2, 30)));
+        when(users.claimEvening(7, TODAY)).thenThrow(blip);
+
+        assertThat(digest.sendAll()).isEqualTo(1);
+        verify(telegram, never()).sendMessage(eq(42L), anyString(), any(), any());
+        verify(users, never()).releaseEvening(eq(7L), any()); // it never had the claim
+        verify(telegram).sendMessage(eq(43L), anyString(), any(), any());
+        verify(alerts).markSentMany(List.of(other.alertId()), NOW);
+        verify(telegram).sendMessage(eq(44L), anyString(), any(), any()); // the quiet-day note
+        verify(alerts).skipUnsentDigests(any());
+    }
+
+    @Test
+    void anErrorForOneQuietDayNoteLeavesTheNextNoteAndTheCleanup() {
+        when(alerts.digestQueue(any())).thenReturn(List.of());
+        when(alerts.eveningRecipients(any()))
+                .thenReturn(List.of(new EveningRecipient(7, 42, 0, 30), new EveningRecipient(8, 43, 0, 30)));
+        when(users.claimEvening(7, TODAY)).thenThrow(blip);
+
+        digest.sendAll();
+        verify(telegram).sendMessage(eq(43L), anyString(), any(), any());
+        verify(alerts).skipUnsentDigests(any());
+    }
+
+    /** A message that wasn't sent gives its claim back, also when the error isn't Telegram's. */
+    @Test
+    void anErrorWhileSendingGivesTheClaimBack() {
+        when(alerts.digestQueue(any())).thenReturn(List.of(job, other));
+        telegramFails(new TelegramException(403, "Forbidden: bot was blocked by the user", null));
+        doThrow(blip).when(users).updateStatus(7, User.Status.BLOCKED);
+
+        assertThat(digest.sendAll()).isEqualTo(1);
+        verify(users).releaseEvening(7, TODAY);
+        verify(alerts, never()).markSentMany(eq(List.of(job.alertId())), any());
+        verify(telegram).sendMessage(eq(43L), anyString(), any(), any());
+    }
+
+    /** Sent is sent: giving the claim back would let a second delivery of the call send the digest again. */
+    @Test
+    void aDigestSentKeepsItsClaimWhenMarkingItFails() {
+        when(alerts.digestQueue(any())).thenReturn(List.of(job, other));
+        doThrow(blip).when(alerts).markSentMany(List.of(job.alertId()), NOW);
+
+        assertThat(digest.sendAll()).isEqualTo(2);
+        verify(users, never()).releaseEvening(anyLong(), any());
+        verify(alerts).markSentMany(List.of(other.alertId()), NOW);
+        verify(alerts).skipUnsentDigests(any());
     }
 }

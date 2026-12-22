@@ -84,14 +84,24 @@ public class DigestService {
         List<EveningRecipient> quiet = alerts.eveningRecipients(since).stream()
                 .filter(r -> !byUser.containsKey(r.userId()))
                 .toList();
+        // An error for one user (a database blip while claiming or marking) is logged and the run goes on with the
+        // next one. It used to end the run: everyone after that user, the quiet-day notes and the cleanup waited for
+        // the next evening, which no longer had those jobs in its window.
         int sent = 0;
+        int failed = 0;
         for (List<DigestItem> items : byUser.values()) {
-            List<DigestItem> top = items.subList(0, Math.min(MAX_ITEMS, items.size()));
-            List<UUID> rest = items.subList(top.size(), items.size()).stream().map(DigestItem::alertId).toList();
-            if (sendOnce(top.getFirst().userId(), top.getFirst().chatId(), formatter.digest(top), "Digest", today)) {
-                alerts.markSentMany(top.stream().map(DigestItem::alertId).toList(), clock.instant());
-                alerts.markSkippedMany(rest);
-                sent++;
+            long userId = items.getFirst().userId();
+            try {
+                List<DigestItem> top = items.subList(0, Math.min(MAX_ITEMS, items.size()));
+                List<UUID> rest = items.subList(top.size(), items.size()).stream().map(DigestItem::alertId).toList();
+                if (sendOnce(userId, top.getFirst().chatId(), formatter.digest(top), "Digest", today)) {
+                    sent++; // it reached the user, even if marking it below fails
+                    alerts.markSentMany(top.stream().map(DigestItem::alertId).toList(), clock.instant());
+                    alerts.markSkippedMany(rest);
+                }
+            } catch (RuntimeException e) {
+                failed++;
+                log.warn("Digest for user {} failed: {}", userId, e.getClass().getName());
             }
             if (Thread.currentThread().isInterrupted()) {
                 break;
@@ -102,30 +112,40 @@ public class DigestService {
             if (Thread.currentThread().isInterrupted()) {
                 break;
             }
-            if (sendOnce(r.userId(), r.chatId(), formatter.quietDay(r.alertsToday(), r.newPostings()), "Quiet-day note",
-                    today)) {
-                notes++;
+            try {
+                if (sendOnce(r.userId(), r.chatId(), formatter.quietDay(r.alertsToday(), r.newPostings()),
+                        "Quiet-day note", today)) {
+                    notes++;
+                }
+            } catch (RuntimeException e) {
+                failed++;
+                log.warn("Quiet-day note for user {} failed: {}", r.userId(), e.getClass().getName());
             }
         }
         int dropped = alerts.skipUnsentDigests(since);
-        log.info("Digest: sent to {} users, quiet-day note to {}, {} stale digest alerts dropped", sent, notes,
-                dropped);
+        log.info("Digest: sent to {} users, quiet-day note to {}, {} failed, {} stale digest alerts dropped", sent,
+                notes, failed, dropped);
         return sent;
     }
 
     /**
      * Issue #188: at most one evening message per user and IST day, so a second delivery of the digest call sends
-     * nothing twice. A message that couldn't be sent gives its claim back for a retry.
+     * nothing twice. A message that couldn't be sent gives its claim back for a retry, also when sending threw. A
+     * message that was sent keeps it, even if marking its jobs sent then fails: the user had this evening's message.
      */
     private boolean sendOnce(long userId, long chatId, String html, String what, LocalDate today) {
         if (!users.claimEvening(userId, today)) {
             return false; // already had today's digest or note
         }
-        if (send(userId, chatId, html, what)) {
-            return true;
+        boolean sent = false;
+        try {
+            sent = send(userId, chatId, html, what);
+        } finally {
+            if (!sent) {
+                users.releaseEvening(userId, today);
+            }
         }
-        users.releaseEvening(userId, today);
-        return false;
+        return sent;
     }
 
     /**
