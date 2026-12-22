@@ -151,9 +151,12 @@ class GreenhouseSourceTest {
         assertThat(described.getLast().departments()).containsExactly("Go To Market");
     }
 
-    /** A content list far behind can't turn one check into dozens of calls: the rest wait for the catch-up. */
+    /**
+     * A content list far behind can't turn one check into dozens of calls. The rest are left out, so they stay new and
+     * are described at the next check, instead of being stored without a description and never alerted.
+     */
     @Test
-    void detailCallsForJobsMissingFromTheContentListAreCapped() {
+    void detailCallsForJobsMissingFromTheContentListAreCappedAndTheRestLeftOut() {
         wm.stubFor(get(urlPathEqualTo("/v1/boards/groww/jobs"))
                 .withQueryParam("content", equalTo("true"))
                 .willReturn(okJson(Fixtures.read("greenhouse/groww-jobs-content.json"))));
@@ -162,7 +165,8 @@ class GreenhouseSourceTest {
             fresh.add(new SourceJob(String.valueOf(id), "t", "https://x", null, List.of(), null, null));
         }
 
-        assertThat(source.describe("groww", fresh)).hasSize(20);
+        assertThat(source.describe("groww", fresh)).extracting(SourceJob::externalId)
+                .containsExactly("1", "2", "3", "4", "5");
         wm.verify(GreenhouseSource.DETAIL_CALLS_LIMIT, getRequestedFor(urlPathMatching("/v1/boards/groww/jobs/.+")));
     }
 
