@@ -238,7 +238,11 @@ public class AlertRepository {
         }
     }
 
-    /** Digest alerts that weren't sent (beyond the top 10, older than a day, closed posting) are dropped. */
+    /**
+     * Digest alerts still queued from before {@code before}, the start of the digest run's window, are dropped: no
+     * run would send them any more. Pass the same instant as to {@link #digestQueue}, never a later one, or alerts
+     * the next run would still send are skipped.
+     */
     public int skipUnsentDigests(Instant before) {
         return jdbc.sql("""
                         update alerts set status = 'skipped'

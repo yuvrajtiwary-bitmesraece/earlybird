@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 
 /** The 20:00 run (spec 3.10), with the database and Telegram faked and retries that don't sleep. */
@@ -196,5 +197,43 @@ class DigestServiceTest {
         verify(users, never()).releaseEvening(anyLong(), any());
         verify(alerts).markSentMany(List.of(other.alertId()), NOW);
         verify(alerts).skipUnsentDigests(any());
+    }
+
+    // ------------------------------------------------------------------------------- the window
+
+    /**
+     * Today's run starts half an hour later in the day than yesterday's (QStash delivered it late). With a window of
+     * exactly 24 h, an alert created just after yesterday's query was in neither run's window, and the cleanup
+     * skipped it unseen.
+     */
+    @Test
+    void aRunLaterInTheDayThanYesterdaysStillSeesWhatCameAfterYesterdaysQuery() {
+        Instant yesterdaysQuery = NOW.minus(Duration.ofHours(24)).minus(Duration.ofMinutes(30));
+        Instant createdJustAfter = yesterdaysQuery.plusSeconds(1);
+
+        digest.sendAll();
+        ArgumentCaptor<Instant> from = ArgumentCaptor.forClass(Instant.class);
+        verify(alerts).digestQueue(from.capture());
+        assertThat(createdJustAfter).isAfterOrEqualTo(from.getValue()); // in today's digest
+        ArgumentCaptor<Instant> cutoff = ArgumentCaptor.forClass(Instant.class);
+        verify(alerts).skipUnsentDigests(cutoff.capture());
+        assertThat(createdJustAfter).isAfterOrEqualTo(cutoff.getValue()); // and not skipped
+    }
+
+    /**
+     * The cleanup skips only what is older than this run's window, which no later run reaches. A cutoff later than
+     * the window's start would skip alerts a second delivery of the call would still send, such as those of a user
+     * whose send failed.
+     */
+    @Test
+    void theCleanupStopsWhereTheWindowStarts() {
+        digest.sendAll();
+
+        ArgumentCaptor<Instant> from = ArgumentCaptor.forClass(Instant.class);
+        verify(alerts).digestQueue(from.capture());
+        verify(alerts).skipUnsentDigests(from.getValue());
+        assertThat(from.getValue()).isEqualTo(NOW.minus(DigestService.WINDOW));
+        // The quiet-day note still counts the last 24 hours.
+        verify(alerts).eveningRecipients(NOW.minus(Duration.ofHours(24)));
     }
 }

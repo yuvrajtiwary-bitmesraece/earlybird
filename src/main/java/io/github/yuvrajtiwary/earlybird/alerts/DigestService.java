@@ -21,14 +21,24 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The 20:00 IST digest (spec 3.10): for each user, one message with up to 10 digest alerts from the last 24
- * hours, best first. Those are marked sent; the rest (beyond 10, or older) are skipped so they don't pile up.
- * Everyone else who is set up gets a short quiet-day note instead (issue #89).
+ * The 20:00 IST digest (spec 3.10): for each user, one message with up to 10 digest alerts from the last day
+ * ({@link #WINDOW}), best first. Those are marked sent; the rest (beyond 10, or older) are skipped so they don't pile
+ * up. Everyone else who is set up gets a short quiet-day note instead (issue #89).
  */
 public class DigestService {
 
     private static final Logger log = LoggerFactory.getLogger(DigestService.class);
     static final int MAX_ITEMS = 10;
+    /**
+     * How far back the run looks for queued digest alerts: 24 hours plus 2, so a run that starts later than the day
+     * before (QStash delivering late) leaves no gap after the previous run's query. With exactly 24, alerts created in
+     * that gap were in neither run's window, and the cleanup skipped them unseen. The overlap sends nothing twice: an
+     * alert sent is no longer queued, one past a user's top 10 is skipped, and {@code users.last_evening_on} allows
+     * one evening message per user and IST day.
+     */
+    static final Duration WINDOW = Duration.ofHours(26);
+    /** What the quiet-day note counts: the last 24 hours. */
+    static final Duration DAY = Duration.ofHours(24);
     /**
      * A 429 that asks for a longer wait ends that user's attempts: TelegramApi has already waited out one 429, and
      * everyone after them in the run would wait too.
@@ -76,12 +86,13 @@ public class DigestService {
 
     /** @return the number of users who got a digest */
     public int sendAll() {
-        Instant since = clock.instant().minus(Duration.ofHours(24));
-        LocalDate today = LocalDate.ofInstant(clock.instant(), DailyCaps.INDIA);
-        Map<Long, List<DigestItem>> byUser = alerts.digestQueue(since).stream()
+        Instant now = clock.instant();
+        Instant from = now.minus(WINDOW);
+        LocalDate today = LocalDate.ofInstant(now, DailyCaps.INDIA);
+        Map<Long, List<DigestItem>> byUser = alerts.digestQueue(from).stream()
                 .collect(Collectors.groupingBy(DigestItem::userId, LinkedHashMap::new, Collectors.toList()));
         // Worked out before any digest is sent, so nobody gets both a digest and the quiet-day note.
-        List<EveningRecipient> quiet = alerts.eveningRecipients(since).stream()
+        List<EveningRecipient> quiet = alerts.eveningRecipients(now.minus(DAY)).stream()
                 .filter(r -> !byUser.containsKey(r.userId()))
                 .toList();
         // An error for one user (a database blip while claiming or marking) is logged and the run goes on with the
@@ -122,7 +133,10 @@ public class DigestService {
                 log.warn("Quiet-day note for user {} failed: {}", r.userId(), e.getClass().getName());
             }
         }
-        int dropped = alerts.skipUnsentDigests(since);
+        // Only alerts from before this run's window: every later run's window starts later still, so none would send
+        // them. Those this run left queued inside its window (a send that failed, a user who already had today's
+        // message) stay for a later run whose window still holds them, such as a second delivery of this call.
+        int dropped = alerts.skipUnsentDigests(from);
         log.info("Digest: sent to {} users, quiet-day note to {}, {} failed, {} stale digest alerts dropped", sent,
                 notes, failed, dropped);
         return sent;
