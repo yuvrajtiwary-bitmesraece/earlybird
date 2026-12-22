@@ -118,6 +118,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   which never reach the internet. Both now come off the count, and it stays at or a little above Render's. The Kafka
   monitor asks the cluster once a minute with one request instead of two every 30 seconds, and idle Kafka consumers
   wait 2 minutes for events instead of 50 seconds ([#245](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/245)).
+- Starting the app no longer rewrites all ~1,210 seed boards: it reads the stored boards first and writes only new
+  boards and changed domains, about 0.35 MB less outbound traffic on every deploy or restart. The bytes the app
+  writes to its sockets are counted by destination (`earlybird_network_socket_sent_bytes_total{peer}`: database,
+  Kafka, Redis, each job platform, Gemini, Telegram, answers to requests), from the JVM's flight recorder, to find
+  the ~0.5 MB an hour that Render bills but no known part explains
+  ([#247](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/247)).
 - Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
   each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
   off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an
