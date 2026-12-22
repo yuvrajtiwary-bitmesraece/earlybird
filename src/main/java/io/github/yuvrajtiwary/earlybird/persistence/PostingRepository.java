@@ -95,6 +95,18 @@ public class PostingRepository {
     }
 
     /**
+     * The external ids of a board's open postings (issue #253). A check that has no last list (the first after a
+     * restart) looks up only the listed ids that aren't among these, so it no longer sends the board's whole list
+     * twice. Render bills what the service sends, not what the database answers.
+     */
+    public List<String> findOpenExternalIds(long boardId) {
+        return jdbc.sql("select external_id from postings where board_id = :b and closed_at is null")
+                .param("b", boardId)
+                .query(String.class)
+                .list();
+    }
+
+    /**
      * Issue #176: last_seen_at is refreshed at most this often. Nothing decides anything by it, and rewriting every
      * listed job on every check was ~350,000 row updates a day.
      */

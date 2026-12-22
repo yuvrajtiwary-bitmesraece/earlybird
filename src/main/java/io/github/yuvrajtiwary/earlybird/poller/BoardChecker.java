@@ -354,8 +354,11 @@ public class BoardChecker {
 
         // 3. Which jobs are new? Issue #243: the jobs of the last list applied are all stored, so only the others are
         //    looked up; sending every id made a changed list cost kilobytes of Render's monthly bandwidth. Fill in
-        //    descriptions only for the new ones (Greenhouse lists don't carry them).
-        String[] before = last == null ? null : last.ids();
+        //    descriptions only for the new ones (Greenhouse lists don't carry them). Issue #253: with no last list (the
+        //    first check after a restart), the board's open jobs are read instead; they're stored too, and the
+        //    database's answer doesn't count against the bandwidth, the ids sent to it do.
+        String[] before = last != null && last.ids() != null ? last.ids()
+                : baseline ? null : sorted(postings.findOpenExternalIds(board.id()));
         Set<String> knownIds = new HashSet<>(postings.findExternalIds(board.id(),
                 before == null ? currentIds : currentIds.stream().filter(id -> !in(before, id)).toList()));
         if (before != null) {

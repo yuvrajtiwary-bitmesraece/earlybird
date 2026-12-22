@@ -117,6 +117,19 @@ class RepositoriesIT {
                 .contains(new BoardRepository.Stored(Source.GREENHOUSE, board.token(), "example.com"));
     }
 
+    /** Issue #253: a board's open postings' external ids, for the first check after a restart. */
+    @Test
+    void openExternalIdsLeaveOutClosedPostings() {
+        Board board = newBoard();
+        Posting open = posting(board, "Pune, India", NOW, true);
+        posting(board, "Pune, India", NOW, true);
+        postings.closeAllOpen(board.id(), NOW); // closes both
+        postings.markListed(board.id(), List.of(open.externalId()), false, NOW, 2); // reopens one
+
+        assertThat(postings.findOpenExternalIds(board.id())).containsExactly(open.externalId());
+        assertThat(postings.findOpenExternalIds(newBoard().id())).isEmpty();
+    }
+
     /** Issue #10: seed loading sets the company's domain, and an alert's delivery carries it for the logo. */
     @Test
     void theCompanyDomainIsSetOnceAndReachesTheAlertsDelivery() {
