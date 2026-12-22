@@ -468,9 +468,109 @@ class WorkdaySourceTest {
         assertThat(second.jobs()).hasSize(21);
         assertThat(second.complete()).isTrue();
         assertThat(second.etag()).isEqualTo(TODAY);
-        // Neither the facets nor the first page again: only the page the 429 stopped at.
-        wm.verify(1, postRequestedFor(urlPathEqualTo(API + "/jobs")));
+        // Not the facets again: page 0 for the total as it is now (issue #241), then the page the 429 stopped at.
+        wm.verify(2, postRequestedFor(urlPathEqualTo(API + "/jobs")));
+        wm.verify(1, postRequestedFor(urlPathEqualTo(API + "/jobs"))
+                .withRequestBody(matchingJsonPath("$.appliedFacets.locationHierarchy1[0]", equalTo(INDIA)))
+                .withRequestBody(matchingJsonPath("$.offset", equalTo("0"))));
         wm.verify(1, postRequestedFor(urlPathEqualTo(API + "/jobs")).withRequestBody(matchingJsonPath("$.offset", equalTo("20"))));
+    }
+
+    // Issue #241: a list resumed after a 429 has moved since it was cut.
+
+    private static final String MOVING = "beta.wd3.Jobs";
+    private static final String MOVING_API = "/workday/beta.wd3/wday/cxs/beta/Jobs/jobs";
+    private static final String MOVING_YESTERDAYS = "full:" + WorkdaySource.fullListDay(MOVING, NOW).minusDays(1);
+
+    /** The moving site's India list is {@code ids}, newest first, in pages of 20; the page {@code cutAt} answers 429. */
+    private void movingSiteLists(List<String> ids, int cutAt) {
+        wm.getStubMappings().stream().filter(m -> MOVING_API.equals(m.getRequest().getUrlPath())).toList()
+                .forEach(wm::removeStub);
+        wm.stubFor(post(urlPathEqualTo(MOVING_API)).withRequestBody(matchingJsonPath("$.appliedFacets", equalToJson("{}")))
+                .willReturn(okJson("""
+                        {"jobPostings": [], "facets": [{"facetParameter": "locationCountry",
+                          "values": [{"descriptor": "India", "id": "in"}]}]}""")));
+        for (int page = 0; page * 20 < ids.size(); page++) {
+            var request = post(urlPathEqualTo(MOVING_API))
+                    .withRequestBody(matchingJsonPath("$.appliedFacets.locationCountry[0]", equalTo("in")))
+                    .withRequestBody(matchingJsonPath("$.offset", equalTo(String.valueOf(page * 20))));
+            if (page == cutAt) {
+                wm.stubFor(request.willReturn(aResponse().withStatus(429)));
+                continue;
+            }
+            StringBuilder body = new StringBuilder("{");
+            if (page == 0) {
+                body.append("\"total\": ").append(ids.size()).append(", "); // only the first page says it
+            }
+            body.append("\"jobPostings\": [");
+            List<String> onPage = ids.subList(page * 20, Math.min(ids.size(), page * 20 + 20));
+            for (int i = 0; i < onPage.size(); i++) {
+                body.append(i == 0 ? "" : ",").append("{\"title\": \"Engineer\", \"externalPath\": \"/job/Pune/Engineer_")
+                        .append(onPage.get(i)).append("\", \"postedOn\": \"Posted 9 Days Ago\"}");
+            }
+            wm.stubFor(request.willReturn(okJson(body + "]}")));
+        }
+    }
+
+    private static List<String> ids(String prefix, int from, int to) {
+        return java.util.stream.IntStream.range(from, to).mapToObj(i -> prefix + i).toList();
+    }
+
+    @Test
+    void aResumedListReadsOnToTheTotalAsItIsNowNotAsItWasWhenCut() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource cut = sourceWith(clock, Duration.ZERO);
+        movingSiteLists(ids("R", 0, 40), 1); // two full pages; the second answers 429
+        FetchResult.Jobs first = (FetchResult.Jobs) cut.fetch(MOVING, MOVING_YESTERDAYS, false);
+        assertThat(first.complete()).isFalse();
+
+        // Three jobs posted since push R37-R39 onto a third page, past the 40 the first page said then.
+        List<String> now = new java.util.ArrayList<>(ids("N", 0, 3));
+        now.addAll(ids("R", 0, 40));
+        movingSiteLists(now, -1);
+        clock.advance(WorkdaySource.PAUSE);
+        FetchResult.Jobs second = (FetchResult.Jobs) cut.fetch(MOVING, first.etag(), false);
+
+        assertThat(second.complete()).isTrue();
+        assertThat(second.jobs()).extracting(SourceJob::externalId).containsExactlyInAnyOrderElementsOf(now);
+    }
+
+    @Test
+    void aResumedListGoesOnFromAPageBackSoJobsMovedUpByClosingOnesAreRead() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource cut = sourceWith(clock, Duration.ZERO);
+        movingSiteLists(ids("R", 0, 60), 2); // three full pages; the third answers 429
+        FetchResult.Jobs first = (FetchResult.Jobs) cut.fetch(MOVING, MOVING_YESTERDAYS, false);
+        assertThat(first.jobs()).hasSize(40);
+
+        // R0-R2 closed since, so R40-R42 moved up from the third page onto the second, which was read before.
+        movingSiteLists(ids("R", 3, 60), -1);
+        clock.advance(WorkdaySource.PAUSE);
+        FetchResult.Jobs second = (FetchResult.Jobs) cut.fetch(MOVING, first.etag(), false);
+
+        assertThat(second.complete()).isTrue();
+        assertThat(second.jobs()).extracting(SourceJob::externalId).containsAll(ids("R", 3, 60))
+                .doesNotHaveDuplicates();
+    }
+
+    @Test
+    void aResumedListThatMovedMoreThanAPageClosesNothingAndReadsNothingPastTheEnd() {
+        MutableClock clock = new MutableClock(NOW);
+        WorkdaySource cut = sourceWith(clock, Duration.ZERO);
+        movingSiteLists(ids("R", 0, 100), 4); // stopped at the fifth page
+        FetchResult.Jobs first = (FetchResult.Jobs) cut.fetch(MOVING, MOVING_YESTERDAYS, false);
+
+        // Half the jobs closed since: three pages now, and R80-R89, never read, moved onto the second, not read again.
+        movingSiteLists(ids("R", 50, 100), -1);
+        clock.advance(WorkdaySource.PAUSE);
+        wm.resetRequests();
+        FetchResult.Jobs second = (FetchResult.Jobs) cut.fetch(MOVING, first.etag(), false);
+
+        assertThat(second.complete()).as("it can't tell what it missed, so it closes nothing").isFalse();
+        assertThat(second.etag()).as("the day's full list is done").isEqualTo("full:" + WorkdaySource.fullListDay(MOVING, NOW));
+        assertThat(second.jobs()).extracting(SourceJob::externalId).containsAll(ids("R", 90, 100));
+        wm.verify(2, postRequestedFor(urlPathEqualTo(MOVING_API))); // page 0, then the last page; nothing past it
+        wm.verify(1, postRequestedFor(urlPathEqualTo(MOVING_API)).withRequestBody(matchingJsonPath("$.offset", equalTo("40"))));
     }
 
     @Test
