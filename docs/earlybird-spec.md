@@ -252,7 +252,7 @@ One `JobSource` implementation per source.
 ### 3.8 Resume parsing
 
 - Accept a Telegram `document` with MIME type `application/pdf`, at most 5 MB, downloaded via `getFile`.
-- Apache PDFBox 3: first 5 pages, temp-file memory mode, 20-second timeout, keep at most 15,000 characters. Warm up PDFBox once in the background at startup, because its first use is slow on 0.1 CPU.
+- Apache PDFBox 3: first 5 pages, temp-file memory mode, 20-second timeout, keep at most 15,000 characters. Warm up PDFBox once in the background at startup, because its first use is slow on 0.1 CPU. *Changed on 2026-12-22 (issue #231): PDFBox keeps an object (about 0.5 KB) for every character it reads before the 15,000-character cap trims the text, so a 2.6 KB PDF drawing 500,000 characters ran the ~205 MB heap out and the app exited. Reading stops after 4 × the cap (60,000 characters, about 30 MB), and at the next operator once the 20 s timeout interrupts the thread, which PDFBox alone ignores; both count as an unreadable PDF.*
 - **Remove contact details before calling Gemini:** emails, phone numbers (Indian and international formats), URLs, lines that look like addresses or PIN codes, and the first line if it looks like a name. Unit-test this with synthetic resumes.
 - Gemini output schema: `skills[]` (at most 40), `years_experience` (full-time work only; internships count as 0), `graduation_year`, `suggested_roles[]` (at most 3 role categories).
 - **Store only:** skills, years, graduation year, suggested roles, the resume's SHA-256 and the upload time. Never store the PDF or its text.
