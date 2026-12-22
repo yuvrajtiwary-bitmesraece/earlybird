@@ -259,7 +259,7 @@ class BoardCheckerTest {
                 .thenReturn(new FetchResult.Jobs(listed, "full:2026-12-02", true));
         when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
         when(postings.insertAll(anyList())).thenAnswer(call -> call.getArgument(0));
-        when(postings.markMissing(anyLong(), any(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
+        when(postings.markListed(anyLong(), any(), anyBoolean(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
         when(transaction.execute(any())).thenAnswer(
                 call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
 
@@ -300,7 +300,7 @@ class BoardCheckerTest {
         when(workday.fetch(anyString(), any(), anyBoolean())).thenReturn(first, later);
         when(postings.findExternalIds(anyLong(), anyList()))
                 .thenAnswer(call -> Set.copyOf(call.<List<String>>getArgument(1)));
-        when(postings.markMissing(anyLong(), any(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
+        when(postings.markListed(anyLong(), any(), anyBoolean(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
         when(transaction.execute(any())).thenAnswer(
                 call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
     }
@@ -316,7 +316,7 @@ class BoardCheckerTest {
         assertThat(again.jobs()).isEqualTo(2);
         assertThat(again.failed()).isFalse();
         verify(postings, times(1)).findExternalIds(anyLong(), anyList()); // only the first check compared
-        verify(postings, times(1)).markMissing(anyLong(), any(), any(), anyInt());
+        verify(postings, times(1)).markListed(anyLong(), any(), anyBoolean(), any(), anyInt());
         verify(transaction, times(1)).execute(any());
         verify(boards).recordAnswered(List.of(BoardRepository.Answered.listed(8, NOW, 2, DAY)));
     }
@@ -341,7 +341,10 @@ class BoardCheckerTest {
         checker.check(watched(NOW.minusSeconds(720)));
         assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
 
-        verify(postings, times(2)).findExternalIds(anyLong(), anyList());
+        // Issue #243: R1 was in the last list, so it is stored; only R3 is looked up. All of it is applied.
+        verify(postings).findExternalIds(8, List.of("R1", "R2"));
+        verify(postings).findExternalIds(8, List.of("R3"));
+        verify(postings).markListed(8, List.of("R1", "R3"), true, NOW, BoardDiffer.CLOSE_AFTER_MISSES);
     }
 
     /**
@@ -367,13 +370,13 @@ class BoardCheckerTest {
     @Test
     void aJobStillCountingMissesIsComparedAgain() {
         listsAreStoredAndSettled(list(true, "R1"), list(true, "R1"));
-        when(postings.markMissing(anyLong(), any(), any(), anyInt()))
+        when(postings.markListed(anyLong(), any(), anyBoolean(), any(), anyInt()))
                 .thenReturn(new PostingRepository.Misses(List.of(), 1));
 
         checker.check(watched(NOW.minusSeconds(720)));
         assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
 
-        verify(postings, times(2)).markMissing(anyLong(), any(), any(), anyInt());
+        verify(postings, times(2)).markListed(anyLong(), any(), anyBoolean(), any(), anyInt());
     }
 
     /** The row shows another check than ours (a failure since, a re-enable, another process): compared in full. */
@@ -400,7 +403,7 @@ class BoardCheckerTest {
         // The day's whole list has the same ids, but it is the first to count misses: compared in full.
         assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
 
-        verify(postings, times(1)).markMissing(anyLong(), any(), any(), anyInt());
+        verify(postings, times(1)).markListed(anyLong(), any(), eq(true), any(), anyInt());
     }
 
     @Test
@@ -443,11 +446,12 @@ class BoardCheckerTest {
         verify(boards).recordSuccess(8, Instant.parse("2026-12-02T10:30:00.123456Z"), 1, DAY);
     }
 
+    /** A list's ids are kept sorted, so the same jobs in another order are the same list. */
     @Test
-    void aFingerprintIgnoresOrderButNotWhereIdsSplit() {
-        assertThat(BoardChecker.fingerprint(List.of("a", "b"))).isEqualTo(BoardChecker.fingerprint(List.of("b", "a")));
-        assertThat(BoardChecker.fingerprint(List.of("ab", "c"))).isNotEqualTo(BoardChecker.fingerprint(List.of("a", "bc")));
-        assertThat(BoardChecker.fingerprint(List.of("a"))).isNotEqualTo(BoardChecker.fingerprint(List.of("a", "a")));
+    void aListsIdsAreComparedWhateverTheirOrderButNotWhereTheySplit() {
+        assertThat(BoardChecker.sorted(List.of("b", "a"))).isEqualTo(BoardChecker.sorted(List.of("a", "b")));
+        assertThat(BoardChecker.sorted(List.of("ab", "c"))).isNotEqualTo(BoardChecker.sorted(List.of("a", "bc")));
+        assertThat(BoardChecker.sorted(List.of("a"))).isNotEqualTo(BoardChecker.sorted(List.of("a", "a")));
     }
 
     @Test

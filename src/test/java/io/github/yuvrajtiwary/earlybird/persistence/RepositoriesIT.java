@@ -158,7 +158,7 @@ class RepositoriesIT {
         assertThat(postings.findById(posting.id()).orElseThrow().closedAt()).isEqualTo(later);
         assertThat(postings.closeAllOpen(posting.boardId(), later)).as("nothing open is left").isEmpty();
 
-        postings.markSeen(posting.boardId(), List.of(posting.externalId()), later.plusSeconds(60));
+        postings.markListed(posting.boardId(), List.of(posting.externalId()), true, later.plusSeconds(60), 2);
         assertThat(postings.findById(posting.id()).orElseThrow().closedAt()).isNull();
     }
 
@@ -745,10 +745,11 @@ class RepositoriesIT {
 
     /**
      * Issue #176: a check writes only the listed jobs that change: a missed one is reset, a closed one reopens, and
-     * last_seen_at is refreshed only when it's over a day old. Every other listed job is left alone.
+     * last_seen_at is refreshed only when it's over a day old. Every other listed job is left alone. A partial list
+     * counts no misses.
      */
     @Test
-    void markSeenWritesOnlyJobsThatChange() {
+    void aListWritesOnlyTheListedJobsThatChange() {
         Board board = newBoard();
         Posting fresh = newPosting(board);
         Posting missed = newPosting(board);
@@ -761,10 +762,13 @@ class RepositoriesIT {
                 .param("t", Sql.ts(NOW.minus(Duration.ofDays(2)))).param("id", stale.id()).update();
         Instant later = NOW.plus(Duration.ofHours(1));
 
-        int written = postings.markSeen(board.id(), List.of(fresh.externalId(), missed.externalId(),
-                closed.externalId(), stale.externalId()), later);
+        Posting unlisted = newPosting(board);
 
-        assertThat(written).isEqualTo(3);
+        PostingRepository.Misses misses = postings.markListed(board.id(), List.of(fresh.externalId(),
+                missed.externalId(), closed.externalId(), stale.externalId()), false, later, 2);
+
+        assertThat(misses).isEqualTo(PostingRepository.Misses.NONE);
+        assertThat(postings.findById(unlisted.id()).orElseThrow().missingCount()).as("partial list").isZero();
         assertThat(postings.findById(fresh.id()).orElseThrow().lastSeenAt()).as("seen an hour ago: left alone")
                 .isEqualTo(NOW);
         assertThat(postings.findById(missed.id()).orElseThrow().missingCount()).isZero();
@@ -772,6 +776,38 @@ class RepositoriesIT {
         assertThat(reopened.closedAt()).isNull();
         assertThat(reopened.missingCount()).isZero();
         assertThat(postings.findById(stale.id()).orElseThrow().lastSeenAt()).isEqualTo(later);
+    }
+
+    /**
+     * Issue #243: a whole list gives each open job it leaves out one more miss and closes it at the second; jobs it
+     * lists, and jobs already closed, are left out of the count.
+     */
+    @Test
+    void aWholeListCountsAMissForEachOpenJobItLeavesOut() {
+        Board board = newBoard();
+        Posting listed = newPosting(board);
+        Posting leftOutOnce = newPosting(board);
+        Posting leftOutTwice = newPosting(board);
+        Posting alreadyClosed = newPosting(board);
+        jdbc.sql("update postings set missing_count = 1 where id = :id").param("id", leftOutTwice.id()).update();
+        jdbc.sql("update postings set missing_count = 2, closed_at = :t where id = :id")
+                .param("t", Sql.ts(NOW)).param("id", alreadyClosed.id()).update();
+        Instant later = NOW.plus(Duration.ofHours(1));
+
+        PostingRepository.Misses misses = postings.markListed(board.id(), List.of(listed.externalId()), true, later, 2);
+
+        assertThat(misses.closed()).containsExactly(leftOutTwice.id());
+        assertThat(misses.stillOpen()).isEqualTo(1);
+        assertThat(postings.findById(listed.id()).orElseThrow().missingCount()).isZero();
+        assertThat(postings.findById(leftOutOnce.id()).orElseThrow()).satisfies(p -> {
+            assertThat(p.missingCount()).isEqualTo(1);
+            assertThat(p.closedAt()).isNull();
+        });
+        assertThat(postings.findById(leftOutTwice.id()).orElseThrow().closedAt()).isEqualTo(later);
+        assertThat(postings.findById(alreadyClosed.id()).orElseThrow()).satisfies(p -> {
+            assertThat(p.missingCount()).isEqualTo(2);
+            assertThat(p.closedAt()).isEqualTo(NOW);
+        });
     }
 
     /** Issue #176: the tick counts boards in the database instead of loading them all. */
