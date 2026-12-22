@@ -257,8 +257,12 @@ public class PostingRepository {
                 .list();
     }
 
-    /** An older open job that catch-up will fetch a description for (issue #14). */
-    public record CatchUpCandidate(UUID postingId, long boardId, String externalId) {}
+    /**
+     * An older open job that catch-up will fetch a description for (issue #14), with what its board listed, so a
+     * platform that describes a job from its link alone needn't list the board again (issue #241).
+     */
+    public record CatchUpCandidate(UUID postingId, long boardId, String externalId, String title, String url,
+            String locationRaw) {}
 
     /**
      * Open jobs that were never tagged because they were already up on their board's first check, located in
@@ -267,7 +271,7 @@ public class PostingRepository {
      */
     public List<CatchUpCandidate> catchUpCandidates(String locationPattern, Instant publishedSince, int limit) {
         return jdbc.sql("""
-                        select p.id, p.board_id, p.external_id from postings p
+                        select p.id, p.board_id, p.external_id, p.title, p.url, p.location_raw from postings p
                         where p.closed_at is null and not p.is_repost
                           and p.description_text is null and p.catch_up_at is null
                           and p.location_raw ~* :pattern
@@ -280,7 +284,8 @@ public class PostingRepository {
                 .param("since", Sql.ts(publishedSince))
                 .param("limit", limit)
                 .query((rs, row) -> new CatchUpCandidate(rs.getObject("id", UUID.class), rs.getLong("board_id"),
-                        rs.getString("external_id")))
+                        rs.getString("external_id"), rs.getString("title"), rs.getString("url"),
+                        rs.getString("location_raw")))
                 .list();
     }
 

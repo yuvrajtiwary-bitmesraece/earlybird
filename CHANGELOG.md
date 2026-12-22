@@ -158,6 +158,13 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#217](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/217)).
 
 ### Fixed
+- Open jobs on big Workday sites are no longer closed by mistake. A full list that a 429 cut short went on, at
+  a later check, from where it stopped with the total read when it was cut, so jobs posted or closed in between
+  left the oldest out of a list called complete, and two such days closed them. A resumed list now reads the
+  first page again for today's total and goes on from one page back; if more than a page moved, that day's
+  list closes nothing. The nightly catch-up no longer lists Workday, Oracle and Eightfold boards in full (up to
+  50 pages each) just to find job links it already had, which drew Workday 429s and lost a cut list's place
+  ([#241](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/241)).
 - A Workday or Oracle site with no India jobs is asked again at every check instead of answered from memory. One
   odd answer, replayed three times, passed the guard on a sudden empty list and could close every job a board had.
   A site's first India job is now seen at the next check instead of up to a day later ([#233](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/233)).

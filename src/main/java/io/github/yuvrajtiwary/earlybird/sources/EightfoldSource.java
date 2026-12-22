@@ -155,6 +155,12 @@ public final class EightfoldSource implements JobSource {
         return new FetchResult.Jobs(jobs, full ? today : etag, complete);
     }
 
+    /** Detail calls need only each job's id and link (issue #241). */
+    @Override
+    public boolean describesFromLinks() {
+        return true;
+    }
+
     /** One detail call per job without a description; a job that's gone by now is left out. */
     @Override
     public List<SourceJob> describe(String token, List<SourceJob> jobs) {

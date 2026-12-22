@@ -30,6 +30,15 @@ public interface JobSource {
         return jobs;
     }
 
+    /**
+     * Whether {@link #describe} needs only each job's id and link, one detail call per job (Workday, Oracle,
+     * Eightfold), so jobs already stored can be described without listing the board first. Issue #241: the nightly
+     * catch-up listed such boards in full, up to 50 pages each, only to find links it already had.
+     */
+    default boolean describesFromLinks() {
+        return false;
+    }
+
     sealed interface FetchResult {
 
         record NotModified() implements FetchResult {}

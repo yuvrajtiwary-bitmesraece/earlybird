@@ -44,6 +44,12 @@ class CatchUpTest {
         return new SourceJob(id, "Engineer " + id, "https://jobs.example.com/" + id, "Pune, India", List.of(), null, description);
     }
 
+    /** A stored job as catch-up reads it back: what its board listed, without a description. */
+    private static CatchUpCandidate candidate(UUID postingId, long boardId, String externalId) {
+        return new CatchUpCandidate(postingId, boardId, externalId, "Engineer " + externalId,
+                "https://jobs.example.com/" + externalId, "Pune, India");
+    }
+
     /** Every platform answers with these jobs (the boards here are all Lever), or fails if the token is "down". */
     private CatchUp catchUp(List<SourceJob> jobs) {
         List<JobSource> all = java.util.Arrays.stream(Source.values()).<JobSource>map(source -> new JobSource() {
@@ -110,8 +116,8 @@ class CatchUpTest {
     void fillsDescriptionsForTheWantedJobsOnly() {
         UUID a = UUID.randomUUID(), b = UUID.randomUUID(), gone = UUID.randomUUID();
         when(postings.catchUpCandidates(eq(CatchUp.INDIA_LOCATION), eq(NOW.minus(CatchUp.MAX_AGE)), eq(CatchUp.MAX_PER_RUN)))
-                .thenReturn(List.of(new CatchUpCandidate(a, 1, "a"), new CatchUpCandidate(b, 1, "b"),
-                        new CatchUpCandidate(gone, 1, "gone")));
+                .thenReturn(List.of(candidate(a, 1, "a"), candidate(b, 1, "b"),
+                        candidate(gone, 1, "gone")));
         when(boards.findById(1)).thenReturn(Optional.of(board(1, "acme", true)));
         when(postings.fillCatchUpDescription(any(), anyString(), eq(NOW))).thenReturn(true);
 
@@ -128,7 +134,7 @@ class CatchUpTest {
     void aFailingOrDisabledBoardIsSkippedAndTheRestStillRun() {
         UUID a = UUID.randomUUID(), b = UUID.randomUUID(), c = UUID.randomUUID();
         when(postings.catchUpCandidates(anyString(), any(), anyInt())).thenReturn(List.of(
-                new CatchUpCandidate(a, 1, "a"), new CatchUpCandidate(b, 2, "b"), new CatchUpCandidate(c, 3, "c")));
+                candidate(a, 1, "a"), candidate(b, 2, "b"), candidate(c, 3, "c")));
         when(boards.findById(1)).thenReturn(Optional.of(board(1, "down", true)));
         when(boards.findById(2)).thenReturn(Optional.of(board(2, "off", false)));
         when(boards.findById(3)).thenReturn(Optional.of(board(3, "fine", true)));
@@ -139,5 +145,75 @@ class CatchUpTest {
         assertThat(result.described()).isEqualTo(1);
         assertThat(result.boardsFailed()).isEqualTo(1);
         verify(postings).fillCatchUpDescription(c, "Python.", NOW);
+    }
+
+    /**
+     * Issue #241: a platform that describes a job from its link (Workday, Oracle, Eightfold) isn't listed again. Its
+     * list carries no descriptions, so the stored jobs go straight to the detail calls, at most 100 a board.
+     */
+    @Test
+    void jobsOfAPlatformDescribedFromLinksAreDescribedWithoutListingTheBoard() {
+        List<CatchUpCandidate> wanted = new java.util.ArrayList<>();
+        for (int i = 0; i < CatchUp.MAX_DESCRIBED_PER_BOARD + 5; i++) {
+            wanted.add(candidate(UUID.randomUUID(), 1, "w" + i));
+        }
+        when(postings.catchUpCandidates(anyString(), any(), anyInt())).thenReturn(wanted);
+        when(boards.findById(1)).thenReturn(Optional.of(new Board(1, Source.WORKDAY, "acme.wd1.Careers", "Acme", true,
+                180, NOW, NOW, NOW, 0, null, 3, NOW, 0, null)));
+        when(postings.fillCatchUpDescription(any(), anyString(), eq(NOW))).thenReturn(true);
+        List<List<SourceJob>> asked = new java.util.ArrayList<>();
+        JobSource workday = new JobSource() {
+            @Override
+            public Source source() {
+                return Source.WORKDAY;
+            }
+
+            @Override
+            public FetchResult fetch(String token, String etag, boolean withDescriptions) {
+                throw new AssertionError("listed " + token + " again");
+            }
+
+            @Override
+            public List<SourceJob> describe(String token, List<SourceJob> jobs) {
+                asked.add(jobs);
+                // The first is gone by now and left out; the rest are described.
+                return jobs.stream().skip(1).map(j -> j.withDetails("About " + j.title() + ".", List.of())).toList();
+            }
+
+            @Override
+            public boolean describesFromLinks() {
+                return true;
+            }
+        };
+
+        List<JobSource> all = new java.util.ArrayList<>(List.of(workday));
+        for (Source other : Source.values()) {
+            if (other != Source.WORKDAY) {
+                all.add(new JobSource() {
+                    @Override
+                    public Source source() {
+                        return other;
+                    }
+
+                    @Override
+                    public FetchResult fetch(String token, String etag, boolean withDescriptions) {
+                        throw new AssertionError("no " + other + " board here");
+                    }
+                });
+            }
+        }
+
+        CatchUp.Result result = new CatchUp(postings, boards, new JobSources(all), Clock.fixed(NOW, ZoneOffset.UTC)).run();
+
+        assertThat(asked).hasSize(1);
+        assertThat(asked.getFirst()).hasSize(CatchUp.MAX_DESCRIBED_PER_BOARD);
+        SourceJob first = asked.getFirst().getFirst();
+        assertThat(first.externalId()).isEqualTo("w0");
+        assertThat(first.url()).isEqualTo("https://jobs.example.com/w0");
+        assertThat(first.locationRaw()).isEqualTo("Pune, India");
+        assertThat(first.description()).isNull();
+        assertThat(result.described()).isEqualTo(CatchUp.MAX_DESCRIBED_PER_BOARD - 1);
+        verify(postings).fillCatchUpDescription(wanted.get(1).postingId(), "About Engineer w1.", NOW);
+        verify(postings, never()).fillCatchUpDescription(eq(wanted.getFirst().postingId()), anyString(), any());
     }
 }

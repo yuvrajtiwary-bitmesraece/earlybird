@@ -14,15 +14,19 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -63,12 +67,16 @@ import tools.jackson.databind.ObjectMapper;
  * failed check.
  *
  * <p>Work done before a 429 is kept (issue #226). A board's full list that a 429 or a pause cuts short comes back as a
- * partial list of the pages read, and the board's next check goes on from the next page instead of starting again;
- * describing stops at a 429 and keeps the jobs already described. Before, big sites (Hitachi, JLL, Micron, Amgen with
- * 300 to 800 India jobs) read 15 to 40 pages, got a 429 partway, kept nothing, and tried the same pages again at the
- * next check, for days, pausing every Workday site each time and heading for the 20 failures that turn a board off.
+ * partial list of the pages read, and the board's next check goes on from there instead of starting again (after
+ * reading page 0 again for the total as it is then, and from one page back, since jobs posted or closed in between
+ * move the rest of the list; issue #241); describing stops at a 429 and keeps the jobs already described. Before, big
+ * sites (Hitachi, JLL, Micron, Amgen with 300 to 800 India jobs) read 15 to 40 pages, got a 429 partway, kept nothing,
+ * and tried the same pages again at the next check, for days, pausing every Workday site each time and heading for the
+ * 20 failures that turn a board off.
  */
 public final class WorkdaySource implements JobSource {
+
+    private static final Logger log = LoggerFactory.getLogger(WorkdaySource.class);
 
     /** {@code {host}} is replaced by the token's {@code {tenant}.{wdN}}. */
     public static final String DEFAULT_BASE_URL = "https://{host}.myworkdayjobs.com";
@@ -200,18 +208,29 @@ public final class WorkdaySource implements JobSource {
         }
 
         List<SourceJob> jobs = resumed == null ? new ArrayList<>() : new ArrayList<>(resumed.jobs());
-        int total = resumed == null ? 0 : resumed.total();
+        Set<String> ids = new HashSet<>();
+        jobs.forEach(j -> ids.add(j.externalId()));
+        int total = 0;
         boolean complete = false;
         int maxPages = full ? MAX_PAGES_FULL : MAX_PAGES_RECENT;
         int pagesRead = 0;
-        for (int page = resumed == null ? 0 : resumed.nextPage(); page < maxPages; page++) {
+        // Issue #241: the list has moved since it was cut. Jobs posted since push the oldest past the total the first
+        // page gave then, and jobs closed since pull later ones up into pages already read, so going on from the old
+        // page with the old total left jobs out of a list called complete, and two such days closed them. So a
+        // resumed list reads page 0 again, for the total as it is now, then goes on one page before where it stopped.
+        // If more than a page closed, jobs moved into pages it doesn't read again: then the list closes nothing today.
+        int resumeAt = resumed == null ? 1 : Math.max(1, resumed.nextPage() - 1);
+        boolean moved = false;
+        for (int page = 0; page < maxPages; page = page == 0 ? resumeAt : page + 1) {
             JsonNode body;
             try {
                 body = page(list, india, page * PAGE_SIZE);
             } catch (SourceException e) {
-                // Issue #226: keep what was read. The full list stays due, and the next check reads on from here.
+                // Issue #226: keep what was read. The full list stays due, and the next check reads on from here,
+                // or from where the list it resumed had stopped, if this one stopped before getting that far.
                 if (resumable && (pagesRead > 0 || resumed != null)) {
-                    unfinished.put(token, new Unfinished(day, india, total, page, List.copyOf(jobs)));
+                    int next = resumed == null ? page : Math.max(page, resumed.nextPage());
+                    unfinished.put(token, new Unfinished(day, india, next, List.copyOf(jobs)));
                 }
                 boolean slowDown = e.kind() == Kind.RATE_LIMITED || e.kind() == Kind.DEFERRED;
                 if (!resumable || !slowDown || pagesRead == 0) {
@@ -222,16 +241,28 @@ public final class WorkdaySource implements JobSource {
             pagesRead++;
             if (page == 0) {
                 total = body.path("total").asInt(0); // only the first page says it
+                if (total > PAGE_SIZE) {
+                    resumeAt = Math.min(resumeAt, (total - 1) / PAGE_SIZE); // a list that shrank: its last page
+                }
             }
+            // The pages between page 0 and this one were read before the cut. Jobs closed since moved them up by under
+            // a page only if this page starts with a job read then.
+            boolean afterTheGap = resumed != null && resumed.nextPage() >= 2 && page == resumeAt;
             int listed = 0;
             int oldest = 0;
             for (JsonNode posting : body.path("jobPostings")) {
                 listed++;
                 SourceJob job = job(posting, base, site, now);
-                if (job != null) {
+                if (afterTheGap && listed == 1) {
+                    moved = job == null || !ids.contains(job.externalId());
+                }
+                if (job != null && ids.add(job.externalId())) { // pages read again add only the jobs not yet listed
                     jobs.add(job);
                 }
                 oldest = Math.max(oldest, daysAgo(text(posting, "postedOn")));
+            }
+            if (afterTheGap && listed == 0) {
+                moved = true;
             }
             // The end: a short page, or the total reached. Without a total, keep paging rather than call a cut list whole.
             if (listed < PAGE_SIZE || (total > 0 && (page + 1) * PAGE_SIZE >= total)) {
@@ -242,11 +273,14 @@ public final class WorkdaySource implements JobSource {
                 break;
             }
         }
-        return new FetchResult.Jobs(jobs, nextEtag, complete);
+        if (moved) {
+            log.info("Workday board {}: the list moved more than a page while cut short; it closes no jobs today", token);
+        }
+        return new FetchResult.Jobs(jobs, nextEtag, complete && !moved);
     }
 
     /** A full list cut short on {@code day}: what it had read, and the page to go on from. */
-    record Unfinished(LocalDate day, Map<String, List<String>> india, int total, int nextPage, List<SourceJob> jobs) {}
+    record Unfinished(LocalDate day, Map<String, List<String>> india, int nextPage, List<SourceJob> jobs) {}
 
     /**
      * The day a board's full list belongs to (issue #155). A board's day starts at its own minute of the IST day,
@@ -275,6 +309,12 @@ public final class WorkdaySource implements JobSource {
         } catch (DateTimeParseException unreadable) {
             return true;
         }
+    }
+
+    /** Detail calls need only each job's id and link (issue #241). */
+    @Override
+    public boolean describesFromLinks() {
+        return true;
     }
 
     /**
