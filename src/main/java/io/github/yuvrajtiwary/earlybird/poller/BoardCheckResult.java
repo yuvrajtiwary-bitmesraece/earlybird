@@ -13,6 +13,8 @@ public record BoardCheckResult(
         UPDATED,
         /** 304: nothing changed. */
         NOT_MODIFIED,
+        /** A full list, the same one as last time, with nothing to store (issue #222). */
+        UNCHANGED,
         /** 0 jobs from a board that had many; ignored this time, counted as a failure. */
         SUSPICIOUS_EMPTY,
         /** Couldn't read the board. */
@@ -32,6 +34,10 @@ public record BoardCheckResult(
 
     static BoardCheckResult updated(Board board, int jobs, int newPostings, int closedPostings) {
         return new BoardCheckResult(board.id(), board.source(), Outcome.UPDATED, jobs, newPostings, closedPostings, null);
+    }
+
+    static BoardCheckResult unchanged(Board board, int jobs) {
+        return new BoardCheckResult(board.id(), board.source(), Outcome.UNCHANGED, jobs, 0, 0, null);
     }
 
     static BoardCheckResult notModified(Board board) {

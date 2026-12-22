@@ -303,6 +303,72 @@ public class BoardRepository {
     }
 
     /**
+     * A check the board answered with nothing new to store (issue #222): its unchanged list ({@code listed}, whose
+     * job count and ETag are kept, as {@link #recordSuccess} keeps them) or a 304 (as {@link #recordNotModified}).
+     */
+    public record Answered(long id, Instant at, boolean listed, int jobCount, String etag) {
+
+        public static Answered listed(long id, Instant at, int jobCount, String etag) {
+            return new Answered(id, at, true, jobCount, etag);
+        }
+
+        public static Answered notModified(long id, Instant at) {
+            return new Answered(id, at, false, 0, null);
+        }
+    }
+
+    /**
+     * Writes many answered checks in one statement (issue #222). One statement per board was most of the app's
+     * outbound traffic on Render's free plan: about 2,400 board writes an hour, each a round trip of its own.
+     */
+    public void recordAnswered(List<Answered> checks) {
+        if (checks.isEmpty()) {
+            return;
+        }
+        jdbc.sql("""
+                        update boards b set last_checked_at = v.at, last_success_at = v.at, consecutive_failures = 0,
+                            consecutive_empty_checks = 0, last_error = null,
+                            last_job_count = case when v.listed then v.job_count else b.last_job_count end,
+                            etag = case when v.listed then v.etag else b.etag end,
+                            next_check_at = v.at + make_interval(secs => b.check_interval_s)
+                        from unnest(cast(:ids as bigint[]), cast(:ats as timestamptz[]), cast(:listed as boolean[]),
+                                    cast(:jobCounts as int[]), cast(:etags as text[]))
+                             as v(id, at, listed, job_count, etag)
+                        where b.id = v.id
+                        """)
+                .param("ids", checks.stream().mapToLong(Answered::id).toArray())
+                .param("ats", checks.stream().map(c -> c.at().toString()).toArray(String[]::new))
+                .param("listed", listed(checks))
+                .param("jobCounts", checks.stream().mapToInt(Answered::jobCount).toArray())
+                .param("etags", checks.stream().map(Answered::etag).toArray(String[]::new))
+                .update();
+    }
+
+    private static boolean[] listed(List<Answered> checks) {
+        boolean[] listed = new boolean[checks.size()];
+        for (int i = 0; i < listed.length; i++) {
+            listed[i] = checks.get(i).listed();
+        }
+        return listed;
+    }
+
+    /** {@link #recordDeferred(long, Instant)} for many boards in one statement (issue #222). */
+    public void recordDeferred(Map<Long, Instant> untilByBoard) {
+        if (untilByBoard.isEmpty()) {
+            return;
+        }
+        List<Map.Entry<Long, Instant>> entries = List.copyOf(untilByBoard.entrySet());
+        jdbc.sql("""
+                        update boards b set next_check_at = v.until
+                        from unnest(cast(:ids as bigint[]), cast(:untils as timestamptz[])) as v(id, until)
+                        where b.id = v.id
+                        """)
+                .param("ids", entries.stream().mapToLong(Map.Entry::getKey).toArray())
+                .param("untils", entries.stream().map(e -> e.getValue().toString()).toArray(String[]::new))
+                .update();
+    }
+
+    /**
      * The check failed (HTTP error, timeout, unreadable response). Backoff: the n-th failure in a row waits
      * interval × 2^(n-1), at most an hour (3, 6, 12, 24, 48, 60 min…); the 20th in a row disables the board.
      *

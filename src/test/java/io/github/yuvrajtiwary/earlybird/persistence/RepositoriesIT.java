@@ -432,6 +432,45 @@ class RepositoriesIT {
         assertThat(deferred.enabled()).isTrue();
     }
 
+    /**
+     * Issue #222: one statement writes a tick's answered checks, as {@code recordSuccess} and {@code recordNotModified}
+     * would one by one, and one more its deferrals.
+     */
+    @Test
+    void answeredAndDeferredBoardsAreWrittenInOneStatementEach() {
+        Board listedBoard = newBoard();
+        Board unmodifiedBoard = newBoard();
+        Board deferredBoard = newBoard();
+        Instant before = Instant.parse("2026-11-27T08:00:00Z");
+        boards.recordFailure(listedBoard.id(), before, "HTTP 503");
+        boards.recordSuccess(unmodifiedBoard.id(), before, 7, "W/\"old\"");
+        Instant at = Instant.parse("2026-11-27T09:00:00.123456Z");
+
+        boards.recordAnswered(List.of(BoardRepository.Answered.listed(listedBoard.id(), at, 12, "full:2026-11-27"),
+                BoardRepository.Answered.notModified(unmodifiedBoard.id(), at.plusSeconds(1))));
+        boards.recordDeferred(Map.of(deferredBoard.id(), at.plusSeconds(90)));
+
+        Board listed = boards.findById(listedBoard.id()).orElseThrow();
+        assertThat(listed.lastCheckedAt()).isEqualTo(at);
+        assertThat(listed.lastSuccessAt()).isEqualTo(at);
+        assertThat(listed.consecutiveFailures()).isZero();
+        assertThat(listed.lastError()).isNull();
+        assertThat(listed.lastJobCount()).isEqualTo(12);
+        assertThat(listed.etag()).isEqualTo("full:2026-11-27");
+        assertThat(listed.nextCheckAt()).isEqualTo(at.plusSeconds(listed.checkIntervalS()));
+        Board unmodified = boards.findById(unmodifiedBoard.id()).orElseThrow();
+        assertThat(unmodified.lastCheckedAt()).isEqualTo(at.plusSeconds(1));
+        assertThat(unmodified.lastSuccessAt()).isEqualTo(at.plusSeconds(1));
+        assertThat(unmodified.lastJobCount()).as("a 304 keeps the count").isEqualTo(7);
+        assertThat(unmodified.etag()).as("and the ETag").isEqualTo("W/\"old\"");
+        Board deferred = boards.findById(deferredBoard.id()).orElseThrow();
+        assertThat(deferred.nextCheckAt()).isEqualTo(at.plusSeconds(90));
+        assertThat(deferred.lastCheckedAt()).isNull();
+
+        boards.recordAnswered(List.of()); // nothing to write, nothing sent
+        boards.recordDeferred(Map.of());
+    }
+
     /** A board checked at :05 is due again at the next tick at :00, not the one after. */
     @Test
     void aBoardIsDueUpTo30SecondsEarly() {
