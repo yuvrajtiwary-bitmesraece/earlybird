@@ -96,10 +96,6 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#100](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/100)).
 
 ### Changed
-- `/live` refreshes every 3 minutes, as often as boards are checked, instead of every minute, and stops after 30
-  minutes nobody uses it. One tab left open all day used half the site's daily byte budget, and two used all of
-  it, after which every visitor got 503 until midnight UTC. The matcher no longer loads every user in a job family
-  for a posting whose place none of them could fit ([#234](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/234)).
 - EarlyBird sends far less over the network, so it stays inside Render's free 5 GB a month. It had used 4.47 GB by
   22 December and would have been suspended around the 25th. It still checks every company as often and keeps
   every job. What changed: a list that hasn't changed since the last check only updates the board's times, instead
@@ -107,6 +103,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   once per board. A pooled database connection is re-checked only after 30 s idle. Idle Kafka consumers ask
   for new events every 20 s instead of every 5 s, and an event still arrives at once
   ([#222](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/222)).
+- `/live` refreshes every 3 minutes, as often as boards are checked, instead of every minute, and stops after 30
+  minutes nobody uses it. One tab left open all day used half the site's daily byte budget, and two used all of
+  it, after which every visitor got 503 until midnight UTC. The matcher no longer loads every user in a job family
+  for a posting whose place none of them could fit ([#234](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/234)).
 - EarlyBird reads about 3 GB a month less from its database, out of Supabase's free 5 GB: each check round
   counts failing boards instead of loading them all, re-plans check intervals every 9 minutes instead of every 3,
   and stops rewriting jobs that haven't changed
