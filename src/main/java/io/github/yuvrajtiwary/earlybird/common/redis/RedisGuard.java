@@ -57,7 +57,19 @@ public class RedisGuard {
 
     /** Runs a command; empty if Redis is cooling down or the command failed (the caller falls back). */
     public <T> Optional<T> call(int commandCount, Supplier<T> command) {
-        if (clock.instant().isBefore(skipUntil) || !withinBudget(commandCount)) {
+        if (clock.instant().isBefore(skipUntil)) {
+            return Optional.empty();
+        }
+        return callEvenIfCoolingDown(commandCount, command);
+    }
+
+    /**
+     * Like {@link #call}, but tries even during the cool-down after a failure. For a command whose loss costs more
+     * than a timeout: giving back a lock (issue #228). A skipped release kept the tick lock for its whole lease, so
+     * the next instance skipped every tick until then. Still counted against the day's budget.
+     */
+    public <T> Optional<T> callEvenIfCoolingDown(int commandCount, Supplier<T> command) {
+        if (!withinBudget(commandCount)) {
             return Optional.empty();
         }
         try {
