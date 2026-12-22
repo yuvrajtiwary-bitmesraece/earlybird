@@ -30,6 +30,10 @@ final class Keyboards {
 
     static final String CHECK = "✓ ";
     static final String BACK = "b:back";
+    /** The alert thresholds {@code s:} offers; a tap with any other value is refused. */
+    static final List<Integer> MIN_SCORES = List.of(40, 50, 55, 60, 70, 80);
+    /** The daily caps {@code c:} offers; a tap with any other value is refused. */
+    static final List<Integer> DAILY_CAPS = List.of(3, 5, 10, 20);
 
     private Keyboards() {}
 
@@ -119,7 +123,7 @@ final class Keyboards {
 
     static InlineKeyboardMarkup minScore(int current) {
         List<InlineKeyboardButton> buttons = new ArrayList<>();
-        for (int score : List.of(40, 50, 55, 60, 70, 80)) {
+        for (int score : MIN_SCORES) {
             buttons.add(callback((score == current ? CHECK : "") + score, "s:" + score));
         }
         return withBack(List.of(buttons.subList(0, 3), buttons.subList(3, 6)));
@@ -127,7 +131,7 @@ final class Keyboards {
 
     static InlineKeyboardMarkup dailyCap(int current) {
         List<InlineKeyboardButton> buttons = new ArrayList<>();
-        for (int cap : List.of(3, 5, 10, 20)) {
+        for (int cap : DAILY_CAPS) {
             buttons.add(callback((cap == current ? CHECK : "") + cap, "c:" + cap));
         }
         return withBack(List.of(buttons));
