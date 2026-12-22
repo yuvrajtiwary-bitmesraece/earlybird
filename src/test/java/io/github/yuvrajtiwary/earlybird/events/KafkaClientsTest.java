@@ -92,18 +92,20 @@ class KafkaClientsTest {
     }
 
     /**
-     * Issue #222: idle consumers ask the brokers rarely, since Render's free plan counts every byte the app sends. An
-     * idle fetch must still end before the request timeout (30 s by default), and heartbeats stay within a third of
-     * the session timeout (45 s by default).
+     * Issues #222 and #243: idle consumers ask the brokers rarely, since Render's free plan counts every byte the app
+     * sends. An idle fetch must still end before the request timeout, heartbeats stay within a third of the session
+     * timeout, and a lost member is noticed within minutes.
      */
     @Test
     void idleConsumersAskRarelyWithinTheTimeouts() {
         Map<String, Object> c = KafkaClients.consumer(ssl(certPem, certPem, keyPem), "dev");
 
-        assertThat((int) c.get("fetch.max.wait.ms")).isGreaterThanOrEqualTo(20_000)
+        assertThat((int) c.get("fetch.max.wait.ms")).isGreaterThanOrEqualTo(50_000)
                 .isLessThan((int) c.getOrDefault("request.timeout.ms", 30_000));
-        assertThat((int) c.get("heartbeat.interval.ms")).isGreaterThanOrEqualTo(15_000)
+        assertThat((int) c.get("heartbeat.interval.ms")).isGreaterThanOrEqualTo(60_000)
                 .isLessThanOrEqualTo((int) c.getOrDefault("session.timeout.ms", 45_000) / 3);
+        assertThat((int) c.get("session.timeout.ms")).isLessThanOrEqualTo(180_000);
+        assertThat((int) c.get("metadata.max.age.ms")).isGreaterThanOrEqualTo(900_000);
     }
 
     @Test
