@@ -11,12 +11,14 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.LongAdder;
 import jdk.jfr.FlightRecorder;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
@@ -30,7 +32,8 @@ import org.springframework.stereotype.Component;
  * socket, which for TLS connections are the encrypted records, so exactly the data of the TCP packets. Only that
  * event is recorded, without stack traces; there are a few thousand an hour. A connection the app opened carries the
  * host name it was opened to; one it accepted (Render's proxy and health checks asking for a page) has only the
- * private address it came from: those are {@link Peer#ANSWERS}.
+ * private address it came from: those are {@link Peer#ANSWERS}. Aiven names only the bootstrap address; it hands out
+ * its brokers as IP addresses, so a nameless address on the bootstrap's port is {@link Peer#KAFKA}.
  *
  * <p>Exported as {@code earlybird.network.socket.sent.bytes} and {@code earlybird.network.socket.writes}, tagged with
  * the peer. Without a flight recorder (or with {@code earlybird.network.socket-traffic=false}) nothing is counted.
@@ -90,13 +93,38 @@ public class SocketTraffic implements MeterBinder, SmartLifecycle {
 
     private final Map<Peer, LongAdder> bytes = new EnumMap<>(Peer.class);
     private final Map<Peer, LongAdder> writes = new EnumMap<>(Peer.class);
+    private final Set<Integer> kafkaPorts;
     private volatile RecordingStream stream;
 
-    public SocketTraffic() {
+    /** @param kafkaBootstrap Kafka's bootstrap servers ({@code host:port,...}); empty without Kafka */
+    public SocketTraffic(@Value("${earlybird.kafka.bootstrap-servers:}") String kafkaBootstrap) {
+        this.kafkaPorts = ports(kafkaBootstrap);
         for (Peer peer : Peer.values()) {
             bytes.put(peer, new LongAdder());
             writes.put(peer, new LongAdder());
         }
+    }
+
+    /** The ports of a {@code host:port,...} list; entries without a port are left out. */
+    static Set<Integer> ports(String servers) {
+        if (servers == null || servers.isBlank()) {
+            return Set.of();
+        }
+        java.util.HashSet<Integer> ports = new java.util.HashSet<>();
+        for (String server : servers.split(",")) {
+            int colon = server.lastIndexOf(':');
+            if (colon > 0) {
+                try {
+                    int port = Integer.parseInt(server.substring(colon + 1).strip());
+                    if (port > 0 && port <= 65535) {
+                        ports.add(port);
+                    }
+                } catch (NumberFormatException e) {
+                    // not a port: left out
+                }
+            }
+        }
+        return Set.copyOf(ports);
     }
 
     /** Bytes written to this peer's sockets since the counting started. */
@@ -109,8 +137,17 @@ public class SocketTraffic implements MeterBinder, SmartLifecycle {
      * opened to; a connection the app accepted has none, and the event gives the address itself (or nothing) instead.
      * A nameless private address is a connection the app accepted.
      */
+    Peer peer(String host, String address, int port) {
+        Peer peer = peer(host, address);
+        return peer == Peer.OTHER && kafkaPorts.contains(port) && isNameless(host, address) ? Peer.KAFKA : peer;
+    }
+
+    private static boolean isNameless(String host, String address) {
+        return host == null || host.isBlank() || host.equals(address) || isLiteral(host);
+    }
+
     static Peer peer(String host, String address) {
-        if (host == null || host.isBlank() || host.equals(address) || isLiteral(host)) {
+        if (isNameless(host, address)) {
             return isPrivate(address == null || address.isBlank() ? host : address) ? Peer.ANSWERS : Peer.OTHER;
         }
         String h = host.strip().toLowerCase(Locale.ROOT);
@@ -155,21 +192,22 @@ public class SocketTraffic implements MeterBinder, SmartLifecycle {
         return a instanceof Inet6Address && (b[0] & 0xfe) == 0xfc;
     }
 
-    void count(String host, String address, long written) {
+    void count(String host, String address, int port, long written) {
         if (written <= 0) {
             return;
         }
-        Peer peer = peer(host, address);
+        Peer peer = peer(host, address, port);
         bytes.get(peer).add(written);
         writes.get(peer).increment();
     }
 
     private void record(RecordedEvent event) {
         try {
-            if (event.getInt("port") <= 0) {
+            int port = event.getInt("port");
+            if (port <= 0) {
                 return; // a Unix domain socket, which never leaves the container
             }
-            count(event.getString("host"), event.getString("address"), event.getLong("bytesWritten"));
+            count(event.getString("host"), event.getString("address"), port, event.getLong("bytesWritten"));
         } catch (RuntimeException e) {
             log.debug("Couldn't count a socket write: {}", e.toString());
         }

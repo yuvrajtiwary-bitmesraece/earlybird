@@ -94,6 +94,19 @@ class RepositoriesIT {
         assertThat(boards.findEnabled()).extracting(Board::id).contains(board.id());
     }
 
+    /** Issue #249: pooled connections prepare statements on the server on first use, so later runs skip the SQL. */
+    @Test
+    void pooledConnectionsPrepareStatementsOnFirstUse(@Autowired javax.sql.DataSource dataSource) throws Exception {
+        try (var connection = dataSource.getConnection()) {
+            assertThat(connection.unwrap(org.postgresql.PGConnection.class).getPrepareThreshold()).isEqualTo(1);
+        }
+        // the same statement twice on pooled connections: still answers after it's been prepared
+        assertThat(jdbc.sql("select count(*) from boards where id = :id").param("id", -1L).query(Long.class).single())
+                .isZero();
+        assertThat(jdbc.sql("select count(*) from boards where id = :id").param("id", -2L).query(Long.class).single())
+                .isZero();
+    }
+
     /** Issue #247: seed loading compares its files with every stored board's key and domain. */
     @Test
     void storedBoardsCarryTheirKeyAndDomain() {

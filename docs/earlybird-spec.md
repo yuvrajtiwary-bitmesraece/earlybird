@@ -365,7 +365,7 @@ Rules:
 | `/api/public/stats`, `/api/public/postings` | The same data as JSON, read-only, CORS open |
 | Any error | *Added on 2026-12-04 (issue #193):* a page in the site's look (`templates/error.html`): "There is no page here" with a link to `/live` for a 404, a pointer to `/status` for a server error. It was Spring's "Whitelabel Error Page". It uses only the status, since the site's shared model isn't there for errors. |
 
-- Cache page data for 60 seconds (Caffeine) and enable gzip.
+- Cache page data for 60 seconds (Caffeine) and enable gzip. *Changed on 2026-12-22 (issue #249): plain text (`/actuator/prometheus`, ~220 KB a scrape uncompressed) and JavaScript are gzipped too; the actuator's own JSON isn't, since its 15-byte health answers have no length up front and gzip would make every health check bigger.*
 - Keep pages under 100 KB, with no external fonts or trackers (bandwidth cap). *Added on 2026-12-01 (issue #87): the site
   takes the bot's look from the Telegram cards: navy, cloud grey and alpenglow, dark only, with the logo and ridges as
   inline SVG, so pages still load no images, scripts or fonts. `/` also shows an example alert, the five newest postings
@@ -391,7 +391,7 @@ Rules:
   - `earlybird_tick_seconds`
   - `earlybird_redis_commands_total`
   - Kafka client metrics
-  - *Added on 2026-12-22 (issues #243, #245, #247):* outbound bandwidth: `earlybird_network_sent_bytes_total`, `earlybird_network_sent_packets_total`, `earlybird_network_sent_data_bytes_total` and `earlybird_network_received_bytes_total` (the container's interfaces), `earlybird_network_probe_bytes_total` (answers to Render's health checks), `earlybird_source_calls_total{platform,outcome}` and `earlybird_source_body_bytes_total{platform}`, and `earlybird_network_socket_sent_bytes_total{peer}` with `earlybird_network_socket_writes_total{peer}`: the bytes the JVM wrote to its sockets (TLS records, so the TCP data), from the flight recorder's `jdk.SocketWrite` events, by peer (`answers`, `database`, `kafka`, `redis`, `workday`, `greenhouse`, `lever`, `ashby`, `keka`, `oracle`, `eightfold`, `zoho`, `gemini`, `telegram`, `other`). `earlybird.network.socket-traffic=false` turns the last off.
+  - *Added on 2026-12-22 (issues #243, #245, #247):* outbound bandwidth: `earlybird_network_sent_bytes_total`, `earlybird_network_sent_packets_total`, `earlybird_network_sent_data_bytes_total` and `earlybird_network_received_bytes_total` (the container's interfaces), `earlybird_network_probe_bytes_total` (answers to Render's health checks), `earlybird_source_calls_total{platform,outcome}` and `earlybird_source_body_bytes_total{platform}`, and `earlybird_network_socket_sent_bytes_total{peer}` with `earlybird_network_socket_writes_total{peer}`: the bytes the JVM wrote to its sockets (TLS records, so the TCP data), from the flight recorder's `jdk.SocketWrite` events, by peer (`answers`, `database`, `kafka`, `redis`, `workday`, `greenhouse`, `lever`, `ashby`, `keka`, `oracle`, `eightfold`, `zoho`, `gemini`, `telegram`, `other`). `earlybird.network.socket-traffic=false` turns the last off. *Changed on 2026-12-22 (issue #249): Aiven hands out its brokers as IP addresses, so a nameless address on the bootstrap's port counts as `kafka`.*
 - No user ids or other high-cardinality labels.
 - `/stats` computes p50/p95 with `percentile_cont` over the last 7 days.
 
@@ -437,7 +437,7 @@ Settings:
 | `EARLYBIRD_ROLES` | `web,bot,poller,enricher,matcher,notifier,scheduler` | Which modules run |
 | `PORT` | set by Render | `server.port=${PORT:8080}` |
 | `PUBLIC_BASE_URL` | `https://<service>.onrender.com` | Webhook URL and links |
-| `DB_URL`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA` | Supabase pooler URL; `earlybird` / `earlybird_dev` | Hikari pool: max 5, min idle 1. With the transaction pooler, set `prepareThreshold=0` |
+| `DB_URL`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA` | Supabase pooler URL; `earlybird` / `earlybird_dev` | Hikari pool: max 5, min idle 1. With the transaction pooler, set `prepareThreshold=0` *Changed on 2026-12-22 (issue #249): the pool keeps all 5 connections open (min idle 5) for up to 2 hours, and statements are prepared on the server on first use (`prepareThreshold=1` as a data source property; the session pooler keeps one server connection per client connection). One idle connection meant ~25 new connections an hour, each a TLS handshake and login, and pgjdbc's default of preparing after 5 runs on one connection meant nearly every statement sent its SQL text again. A `prepareThreshold` in `DB_URL` wins, so the transaction pooler still works with `prepareThreshold=0` there.* |
 | `REDIS_URL` | `rediss://default:…@….upstash.io:6379` | Empty means in-memory fallbacks |
 | `EVENT_BUS` | `kafka` / `memory` | |
 | `KAFKA_BOOTSTRAP_SERVERS` | from Aiven | |

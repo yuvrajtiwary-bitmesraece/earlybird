@@ -15,9 +15,16 @@ spring:
     password: ${DB_PASSWORD}
     hikari:
       pool-name: earlybird-db
+      # Issue #249: every byte sent to the database counts against Render's 5 GB. One idle connection meant ~25 new
+      # connections an hour (a TLS handshake and login each), and pgjdbc prepares a statement on the server only after
+      # 5 runs on one connection, so nearly every statement sent its SQL again. Now the five stay open for 2 hours
+      # and a statement is prepared on first use (the session pooler keeps one server connection per connection).
       maximum-pool-size: 5
-      minimum-idle: 1
+      minimum-idle: 5
+      max-lifetime: 7200000
       connection-timeout: 10000
+      data-source-properties:
+        prepareThreshold: 1
       # Every pooled connection gets search_path = DB_SCHEMA, so SQL never names the schema.
       schema: ${earlybird.db-schema}
   flyway:
@@ -45,10 +52,12 @@ spring:
 server:
   port: ${PORT:8080}
   shutdown: graceful
-  # gzip for pages, CSS and JSON (spec 3.12): Render's free plan has a bandwidth cap.
+  # gzip for pages, CSS and JSON (spec 3.12): Render's free plan has a bandwidth cap. Issue #249: also plain text
+  # (/actuator/prometheus left the container as ~220 KB per scrape) and JavaScript. Not the actuator's own JSON: its
+  # health answers are 15 bytes of unknown length, which Tomcat would gzip into more bytes for every health check.
   compression:
     enabled: true
-    mime-types: text/html,text/css,application/json,image/svg+xml
+    mime-types: text/html,text/css,application/json,image/svg+xml,text/plain,application/openmetrics-text,text/javascript,application/javascript
     min-response-size: 1KB
 
 logging:

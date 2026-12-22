@@ -124,6 +124,14 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   Kafka, Redis, each job platform, Gemini, Telegram, answers to requests), from the JVM's flight recorder, to find
   the ~0.5 MB an hour that Render bills but no known part explains
   ([#247](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/247)).
+- The bandwidth limit stops counting about 0.2 MB for every metrics scrape. `/actuator/prometheus` left the container
+  as ~220 KB of plain text that Render's edge compressed to the ~13 KB Render bills; plain text and JavaScript are
+  now gzipped by the app. That was the whole gap between the limit's count and Render's bill (1.88 against 1.45 MB
+  in an hour with two scrapes), so board checks were held back for nothing. The database, the largest real part at
+  ~0.8–1.0 MB an hour, keeps its five connections open for 2 hours and prepares each statement on first use: it
+  opened ~25 connections an hour, and nearly every statement sent its SQL text again. Kafka's brokers, which Aiven
+  hands out as IP addresses, count as Kafka in the socket counts
+  ([#249](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/249)).
 - Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
   each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
   off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an
