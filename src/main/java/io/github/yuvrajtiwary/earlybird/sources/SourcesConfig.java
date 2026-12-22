@@ -39,12 +39,19 @@ class SourcesConfig {
                 urls.zohoBaseUrl(), clock);
     }
 
-    /** Nightly catch-up of older open India jobs (issue #14), run by maintenance. */
+    /**
+     * Nightly catch-up of older open India jobs (issue #14), run by maintenance; smaller while the month's bandwidth is
+     * short (issue #243).
+     */
     @Bean
     io.github.yuvrajtiwary.earlybird.poller.CatchUp catchUp(
             io.github.yuvrajtiwary.earlybird.persistence.PostingRepository postings, BoardRepository boards,
-            JobSources sources, java.time.Clock clock) {
-        return new io.github.yuvrajtiwary.earlybird.poller.CatchUp(postings, boards, sources, clock);
+            JobSources sources, java.time.Clock clock,
+            org.springframework.beans.factory.ObjectProvider<io.github.yuvrajtiwary.earlybird.poller.EgressGovernor> governor) {
+        return new io.github.yuvrajtiwary.earlybird.poller.CatchUp(postings, boards, sources, clock, () -> {
+            var bytes = governor.getIfAvailable();
+            return bytes == null ? 1 : bytes.share();
+        });
     }
 
     /**
