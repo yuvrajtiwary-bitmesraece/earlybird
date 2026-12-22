@@ -94,6 +94,16 @@ class RepositoriesIT {
         assertThat(boards.findEnabled()).extracting(Board::id).contains(board.id());
     }
 
+    /** Issue #247: seed loading compares its files with every stored board's key and domain. */
+    @Test
+    void storedBoardsCarryTheirKeyAndDomain() {
+        Board board = newBoard();
+        assertThat(boards.findAllStored()).contains(new BoardRepository.Stored(Source.GREENHOUSE, board.token(), null));
+        assertThat(boards.updateDomain(Source.GREENHOUSE, board.token(), "example.com")).isTrue();
+        assertThat(boards.findAllStored())
+                .contains(new BoardRepository.Stored(Source.GREENHOUSE, board.token(), "example.com"));
+    }
+
     /** Issue #10: seed loading sets the company's domain, and an alert's delivery carries it for the logo. */
     @Test
     void theCompanyDomainIsSetOnceAndReachesTheAlertsDelivery() {
