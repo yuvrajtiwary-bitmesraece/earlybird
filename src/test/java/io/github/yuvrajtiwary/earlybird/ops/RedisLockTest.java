@@ -44,6 +44,8 @@ class RedisLockTest {
             }
             return Optional.ofNullable(call.<Supplier<Object>>getArgument(1).get());
         });
+        when(guard.callEvenIfCoolingDown(anyInt(), any()))
+                .thenAnswer(call -> Optional.ofNullable(call.<Supplier<Object>>getArgument(1).get()));
         DistributedLock fallback = mock(DistributedLock.class);
         DistributedLock.Handle postgres = mock(DistributedLock.Handle.class);
         when(fallback.tryAcquire("tick", Duration.ofMinutes(10))).thenReturn(Optional.of(postgres));
@@ -57,5 +59,40 @@ class RedisLockTest {
         ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
         verify(values).setIfAbsent(eq("prod:lock:tick"), token.capture(), eq(Duration.ofMinutes(10)));
         verify(redis).execute(any(RedisScript.class), eq(List.of("prod:lock:tick")), eq(token.getValue()));
+    }
+
+    /**
+     * Issue #228: the release is sent even while the guard cools down after a blip, and a renewal resets the lease
+     * through a script that checks the token, so only the owner can renew.
+     */
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void theOwnerRenewsThroughATokenCheckAndItsReleaseIgnoresTheCoolDown() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.setIfAbsent(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        RedisGuard guard = mock(RedisGuard.class);
+        when(guard.key(anyString())).thenAnswer(call -> "prod:" + call.getArgument(0));
+        when(guard.call(anyInt(), any()))
+                .thenAnswer(call -> Optional.ofNullable(call.<Supplier<Object>>getArgument(1).get()));
+        when(guard.callEvenIfCoolingDown(anyInt(), any()))
+                .thenAnswer(call -> Optional.ofNullable(call.<Supplier<Object>>getArgument(1).get()));
+
+        DistributedLock.Handle handle = new RedisLock(redis, guard, mock(DistributedLock.class))
+                .tryAcquire("tick", Duration.ofMinutes(3)).orElseThrow();
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        verify(values).setIfAbsent(eq("prod:lock:tick"), token.capture(), eq(Duration.ofMinutes(3)));
+
+        handle.extend(Duration.ofMinutes(3));
+        ArgumentCaptor<RedisScript> renew = ArgumentCaptor.forClass(RedisScript.class);
+        verify(redis).execute(renew.capture(), eq(List.of("prod:lock:tick")), eq(token.getValue()), eq("180000"));
+        assertThat(renew.getValue().getScriptAsString()).contains("get").contains("pexpire");
+
+        handle.close();
+        verify(guard).callEvenIfCoolingDown(eq(1), any());
+        ArgumentCaptor<RedisScript> release = ArgumentCaptor.forClass(RedisScript.class);
+        verify(redis).execute(release.capture(), eq(List.of("prod:lock:tick")), eq(token.getValue()));
+        assertThat(release.getValue().getScriptAsString()).contains("get").contains("del");
     }
 }

@@ -21,6 +21,10 @@ public final class RedisLock implements DistributedLock {
     private static final RedisScript<Long> RELEASE = RedisScript.of("""
             if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end
             """, Long.class);
+    /** Issue #228: a new lease, also only for the owner, so a holder whose lease ran out can't take the lock back. */
+    private static final RedisScript<Long> EXTEND = RedisScript.of("""
+            if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end
+            """, Long.class);
 
     private final StringRedisTemplate redis;
     private final RedisGuard guard;
@@ -52,10 +56,21 @@ public final class RedisLock implements DistributedLock {
             return Optional.empty();
         }
         // If Redis is down at release time, the lease simply expires.
-        return Optional.of(() -> release(key, token));
+        return Optional.of(new Handle() {
+            @Override
+            public void close() {
+                release(key, token);
+            }
+
+            @Override
+            public void extend(Duration lease) {
+                guard.call(1, () -> redis.execute(EXTEND, List.of(key), token, String.valueOf(lease.toMillis())));
+            }
+        });
     }
 
+    /** Tried even while the guard cools down after a blip (issue #228): a lost release blocks every run for a lease. */
     private void release(String key, String token) {
-        guard.call(1, () -> redis.execute(RELEASE, List.of(key), token));
+        guard.callEvenIfCoolingDown(1, () -> redis.execute(RELEASE, List.of(key), token));
     }
 }

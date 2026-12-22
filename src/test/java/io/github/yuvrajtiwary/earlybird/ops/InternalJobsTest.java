@@ -14,16 +14,23 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 
-/** Issue #137: a run cut short by a shutdown gives its lock back, so the next instance can tick at once. */
+/**
+ * Issues #137 and #228: a run cut short by a shutdown gives its lock back, so the next instance can tick at once, and
+ * a run renews its short lease while it lasts.
+ */
 class InternalJobsTest {
 
-    /** A lock without a lease: held until released, counting releases. */
+    /** A lock without a lease: held until released, counting releases and renewals. */
     private static final class FakeLock implements DistributedLock {
         final Map<String, Integer> owners = new HashMap<>();
         final AtomicInteger releases = new AtomicInteger();
+        final AtomicInteger renewals = new AtomicInteger();
         private int next;
 
         @Override
@@ -33,13 +40,33 @@ class InternalJobsTest {
             }
             int owner = ++next;
             owners.put(name, owner);
-            return Optional.of(() -> {
-                synchronized (this) {
-                    releases.incrementAndGet();
-                    owners.remove(name, owner); // only its owner can release it
+            FakeLock lock = this;
+            return Optional.of(new Handle() {
+                @Override
+                public void close() {
+                    synchronized (lock) {
+                        releases.incrementAndGet();
+                        owners.remove(name, owner); // only its owner can release it
+                    }
+                }
+
+                @Override
+                public void extend(Duration lease) {
+                    renewals.incrementAndGet();
                 }
             });
         }
+    }
+
+    /** A tick that runs until {@code finish} opens. */
+    private static TickService tickUntil(CountDownLatch started, CountDownLatch finish) {
+        TickService ticks = mock(TickService.class);
+        doAnswer(call -> {
+            started.countDown();
+            finish.await(5, TimeUnit.SECONDS);
+            return null;
+        }).when(ticks).runTick();
+        return ticks;
     }
 
     @SuppressWarnings("unchecked")
@@ -103,5 +130,112 @@ class InternalJobsTest {
 
         assertThat(lock.releases).hasValue(1);
         assertThat(jobs.runNow(InternalJobs.Job.TICK)).isEqualTo(InternalJobs.Start.STARTED);
+    }
+
+    /**
+     * Issue #228: a deploy killed an instance 28 s into a tick before shutdown got past the Kafka consumers, so the
+     * lifecycle stop never ran and the next instance skipped ticks for 10 minutes. The lock now comes back when the
+     * context starts closing, before the first lifecycle bean (Kafka's consumers, here a stand-in) is stopped.
+     */
+    @Test
+    void theLocksComeBackWhenTheContextStartsClosingBeforeAnythingIsStopped() throws Exception {
+        FakeLock lock = new FakeLock();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        InternalJobs jobs = new InternalJobs(lock, provider(tickUntil(started, finish)), provider(null),
+                provider(null));
+        AtomicReference<Boolean> heldWhenTheFirstStopRan = new AtomicReference<>();
+        SmartLifecycle stoppedFirst = new SmartLifecycle() { // the default phase, the highest: stopped first
+            private volatile boolean running;
+
+            @Override
+            public void start() {
+                running = true;
+            }
+
+            @Override
+            public void stop() {
+                synchronized (lock) {
+                    heldWhenTheFirstStopRan.set(lock.owners.containsKey("tick"));
+                }
+                running = false;
+            }
+
+            @Override
+            public boolean isRunning() {
+                return running;
+            }
+        };
+        var context = new AnnotationConfigApplicationContext();
+        context.registerBean(InternalJobs.class, () -> jobs);
+        context.registerBean("consumers", SmartLifecycle.class, () -> stoppedFirst);
+        context.refresh();
+        try {
+            assertThat(jobs.start(InternalJobs.Job.TICK)).isEqualTo(InternalJobs.Start.STARTED);
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            context.close();
+            finish.countDown();
+        }
+
+        assertThat(heldWhenTheFirstStopRan).as("the tick lock when the first lifecycle bean stopped").hasValue(false);
+        assertThat(lock.releases).as("the later backstops find nothing left").hasValue(1);
+    }
+
+    /** Issue #228: a run renews its lock while it lasts, and stops once it ends or its lock is given back. */
+    @Test
+    void aRunRenewsItsLockWhileItLastsAndNeverAfterItsLockIsGivenBack() throws Exception {
+        FakeLock lock = new FakeLock();
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        InternalJobs jobs = new InternalJobs(lock, provider(tickUntil(started, finish)), provider(null),
+                provider(null), Duration.ofMillis(10));
+
+        assertThat(jobs.start(InternalJobs.Job.TICK)).isEqualTo(InternalJobs.Start.STARTED);
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lock.renewals.get() < 2 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(lock.renewals.get()).as("renewed while it runs").isGreaterThanOrEqualTo(2);
+
+        jobs.onClose(); // shutdown gives the lock back while the tick still runs
+        Thread.sleep(30); // a renewal already past its check may still land
+        int renewed = lock.renewals.get();
+        Thread.sleep(100);
+        assertThat(lock.renewals).as("never renewed after it's given back: it may be someone else's").hasValue(renewed);
+        finish.countDown();
+    }
+
+    @Test
+    void renewingStopsWhenTheRunEnds() throws Exception {
+        FakeLock lock = new FakeLock();
+        TickService ticks = mock(TickService.class);
+        doAnswer(call -> {
+            Thread.sleep(60);
+            return null;
+        }).when(ticks).runTick();
+        InternalJobs jobs = new InternalJobs(lock, provider(ticks), provider(null), provider(null),
+                Duration.ofMillis(10));
+
+        assertThat(jobs.runNow(InternalJobs.Job.TICK)).isEqualTo(InternalJobs.Start.STARTED);
+        int renewed = lock.renewals.get();
+        Thread.sleep(100);
+
+        assertThat(renewed).isPositive();
+        assertThat(lock.renewals).hasValue(renewed);
+        assertThat(lock.releases).hasValue(1);
+    }
+
+    /**
+     * Issue #228: a holder that dies without releasing blocks ticks for one lease. Renewed every minute, the lease
+     * can be 3 minutes, and a tick still lasts as long as it needs.
+     */
+    @Test
+    void theTickLeaseIsThreeMinutesRenewedEveryMinute() {
+        assertThat(InternalJobs.Job.TICK.lease()).isEqualTo(Duration.ofMinutes(3));
+        assertThat(LeaseKeeper.renewalOf(InternalJobs.Job.TICK.lease())).isEqualTo(Duration.ofMinutes(1));
+        assertThat(InternalJobs.Job.DIGEST.lease()).isEqualTo(Duration.ofMinutes(30));
+        assertThat(InternalJobs.Job.MAINTENANCE.lease()).isEqualTo(Duration.ofMinutes(30));
     }
 }
