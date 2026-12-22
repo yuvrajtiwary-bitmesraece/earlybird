@@ -47,28 +47,31 @@ public class AlertRepository {
                 .update() == 1;
     }
 
-    /** What {@code /stats} shows: one user's alerts since {@code since}. */
-    public record UserStats(int total, int instant, int digest, int sent, int relevant, int notRelevant,
+    /** What {@code /stats} shows: the alerts one user was sent since {@code since}. */
+    public record UserStats(int total, int instant, int digest, int relevant, int notRelevant,
             String mostMissingSkill) {}
 
+    /**
+     * Sent alerts only, for the counts and the most-missed skill alike: a skipped, cancelled, failed or still queued
+     * alert never reached the user, so {@code /stats} mustn't count it.
+     */
     public UserStats statsForUser(long userId, Instant since) {
         UserStats counts = jdbc.sql("""
                         select count(*) as total,
                                count(*) filter (where mode = 'instant') as instant,
                                count(*) filter (where mode = 'digest') as digest,
-                               count(*) filter (where status = 'sent') as sent,
                                count(*) filter (where feedback = 'relevant') as relevant,
                                count(*) filter (where feedback = 'not_relevant') as not_relevant
-                        from alerts where user_id = :u and created_at >= :since
+                        from alerts where user_id = :u and status = 'sent' and created_at >= :since
                         """)
                 .param("u", userId)
                 .param("since", Sql.ts(since))
                 .query((rs, row) -> new UserStats(rs.getInt("total"), rs.getInt("instant"), rs.getInt("digest"),
-                        rs.getInt("sent"), rs.getInt("relevant"), rs.getInt("not_relevant"), null))
+                        rs.getInt("relevant"), rs.getInt("not_relevant"), null))
                 .single();
         String missing = jdbc.sql("""
                         select skill from alerts, unnest(missing_skills) as skill
-                        where user_id = :u and created_at >= :since
+                        where user_id = :u and status = 'sent' and created_at >= :since
                         group by skill order by count(*) desc, skill limit 1
                         """)
                 .param("u", userId)
@@ -76,8 +79,8 @@ public class AlertRepository {
                 .query(String.class)
                 .optional()
                 .orElse(null);
-        return new UserStats(counts.total(), counts.instant(), counts.digest(), counts.sent(), counts.relevant(),
-                counts.notRelevant(), missing);
+        return new UserStats(counts.total(), counts.instant(), counts.digest(), counts.relevant(), counts.notRelevant(),
+                missing);
     }
 
     // ------------------------------------------------------------------------------- delivery (notifier)

@@ -353,8 +353,9 @@ class RepositoriesIT {
         assertThat(active.consentAt()).isEqualTo(NOW);
     }
 
+    /** Sent alerts only: a skipped, cancelled, failed or queued alert never reached the user. */
     @Test
-    void userStatsCountAlertsFeedbackAndTheMostMissingSkill() {
+    void userStatsCountSentAlertsFeedbackAndTheMostMissingSkill() {
         User user = newUser();
         Board board = newBoard();
         for (int i = 0; i < 3; i++) {
@@ -363,10 +364,16 @@ class RepositoriesIT {
                     Alert.Status.SENT, NOW, NOW, null, i == 0 ? Alert.Feedback.NOT_RELEVANT : Alert.Feedback.RELEVANT, NOW);
             alerts.insertIfAbsent(a);
         }
+        // Counted, these would make 8 alerts, 7 instant, and Rust the most-missed skill.
+        for (Alert.Status unsent : List.of(Alert.Status.QUEUED, Alert.Status.SENDING, Alert.Status.FAILED,
+                Alert.Status.SKIPPED, Alert.Status.CANCELLED)) {
+            alerts.insertIfAbsent(new Alert(Ids.newId(), user.id(), newPosting(board).id(), 70, List.of("Java"),
+                    List.of("Rust"), Alert.Mode.INSTANT, unsent, NOW, null, null, null, null));
+        }
 
         AlertRepository.UserStats stats = alerts.statsForUser(user.id(), NOW.minusSeconds(60));
 
-        assertThat(stats).isEqualTo(new AlertRepository.UserStats(3, 2, 1, 3, 2, 1, "Docker"));
+        assertThat(stats).isEqualTo(new AlertRepository.UserStats(3, 2, 1, 2, 1, "Docker"));
         assertThat(alerts.statsForUser(user.id(), NOW.plusSeconds(60)).total()).isZero();
     }
 
