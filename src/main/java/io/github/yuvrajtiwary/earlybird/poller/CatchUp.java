@@ -105,23 +105,33 @@ public class CatchUp {
 
     /**
      * One list call with descriptions per board (Greenhouse content=true; Lever, Ashby and Keka list them anyway).
-     * Workday lists none, so the wanted jobs alone are described, one call each (issue #110).
+     * Workday, Oracle and Eightfold list none, and describe a job from its link, one call each (issue #110), so the
+     * wanted jobs are described from what was stored, without listing the board (issue #241): the full list was up
+     * to 50 pages, which Workday's rate limit answered with 429s, and listing a Workday board that way also dropped
+     * the place where a list cut short by a 429 was to go on.
      */
     private int describe(Board board, List<CatchUpCandidate> wanted, Instant now) {
         var source = sources.get(board.source());
-        if (!(source.fetch(board.token(), null, true) instanceof FetchResult.Jobs listed)) {
+        List<SourceJob> jobs;
+        if (source.describesFromLinks()) {
+            jobs = source.describe(board.token(), wanted.stream().limit(MAX_DESCRIBED_PER_BOARD)
+                    .map(c -> new SourceJob(c.externalId(), c.title(), c.url(), c.locationRaw(), List.of(), null, null))
+                    .toList());
+        } else if (source.fetch(board.token(), null, true) instanceof FetchResult.Jobs listed) {
+            Set<String> wantedIds = new HashSet<>();
+            wanted.forEach(c -> wantedIds.add(c.externalId()));
+            jobs = listed.jobs();
+            List<SourceJob> undescribed = jobs.stream()
+                    .filter(j -> wantedIds.contains(j.externalId())
+                            && (j.description() == null || j.description().isBlank()))
+                    .limit(MAX_DESCRIBED_PER_BOARD)
+                    .toList();
+            if (!undescribed.isEmpty()) {
+                jobs = new ArrayList<>(jobs);
+                jobs.addAll(source.describe(board.token(), undescribed));
+            }
+        } else {
             return 0;
-        }
-        Set<String> wantedIds = new HashSet<>();
-        wanted.forEach(c -> wantedIds.add(c.externalId()));
-        List<SourceJob> jobs = listed.jobs();
-        List<SourceJob> undescribed = jobs.stream()
-                .filter(j -> wantedIds.contains(j.externalId()) && (j.description() == null || j.description().isBlank()))
-                .limit(MAX_DESCRIBED_PER_BOARD)
-                .toList();
-        if (!undescribed.isEmpty()) {
-            jobs = new ArrayList<>(jobs);
-            jobs.addAll(source.describe(board.token(), undescribed));
         }
         Map<String, String> descriptions = new HashMap<>();
         for (SourceJob job : jobs) {

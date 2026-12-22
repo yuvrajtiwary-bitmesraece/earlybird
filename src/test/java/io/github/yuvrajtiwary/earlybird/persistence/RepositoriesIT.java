@@ -537,10 +537,18 @@ class RepositoriesIT {
         List<UUID> elsewhere = Stream.of("Indianapolis, IN", "Indiana, United States", "Remote - US", "Thanet, Kent")
                 .map(location -> posting(board, location, now, true).id()).toList();
 
-        var found = postings.catchUpCandidates(CatchUp.INDIA_LOCATION, now.minus(Duration.ofDays(30)),
-                Integer.MAX_VALUE).stream().map(PostingRepository.CatchUpCandidate::postingId).toList();
+        var candidates = postings.catchUpCandidates(CatchUp.INDIA_LOCATION, now.minus(Duration.ofDays(30)),
+                Integer.MAX_VALUE);
+        var found = candidates.stream().map(PostingRepository.CatchUpCandidate::postingId).toList();
 
         assertThat(found).containsAll(india).doesNotContainAnyElementsOf(elsewhere);
+        // Issue #241: with what the board listed, for platforms that describe a job from its link.
+        assertThat(candidates).filteredOn(c -> c.postingId().equals(india.getLast())).singleElement()
+                .satisfies(c -> {
+                    assertThat(c.title()).isEqualTo("Backend Engineer");
+                    assertThat(c.url()).isEqualTo("https://boards.example.com/jobs/2");
+                    assertThat(c.locationRaw()).isEqualTo("Lucknow, Uttar Pradesh");
+                });
     }
 
     /**
