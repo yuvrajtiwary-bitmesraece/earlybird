@@ -96,6 +96,22 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#100](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/100)).
 
 ### Changed
+- EarlyBird keeps itself inside Render's 5 GB a month of outbound traffic instead of running out: Render suspends
+  the service for the rest of the month once the 5 GB are used, which stops alerts, the website and the bot. The
+  app counts the bytes it really sends (the container's own counter), keeps the month's total in the database
+  across restarts, and gives the board checks what the rest of the month allows, a little under the allowance.
+  Boards are checked by how many wanted jobs they post for the bytes a check costs: a Greenhouse, Lever or Ashby
+  check costs a fraction of a kilobyte, a Keka, Workday or Zoho check several, so the same freshness needs under
+  half the bytes. When the month is short, quiet boards slow down first; only if even every board every 6 hours
+  doesn't fit do all of them slow, at worst to once a day, and the nightly catch-up takes fewer jobs (none in the
+  last 1%). `/status` shows the month's use, the rate now and allowed, and how long a wanted job waits.
+  `EGRESS_MONTHLY_MB` (default 5000; 0 turns this off) is the allowance. December 2026 starts from the 4.52 GB
+  Render showed that day, so its last nine days run slower; January starts fresh
+  ([#243](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/243)).
+- A changed job list sends its job ids to the database once instead of three times, and only the ids the board's
+  last list didn't have are looked up: about half a megabyte an hour less outbound traffic. Idle Kafka
+  consumers ask the brokers about 65% less often (50-second long polls, a heartbeat a minute, metadata every 15
+  minutes) ([#243](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/243)).
 - Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
   each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
   off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an
