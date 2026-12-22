@@ -27,4 +27,19 @@ class BandwidthSettingsTest {
         // the health answers (15 bytes, length unknown up front) would be gzipped into more bytes
         assertThat(types).doesNotContain("application/vnd.spring-boot.actuator.v3+json");
     }
+
+    /**
+     * One idle connection meant ~25 new database connections an hour, and statements were prepared only after 5 runs
+     * on one connection, so nearly every statement sent its SQL text again.
+     */
+    @Test
+    void databaseConnectionsStayOpenAndStatementsArePreparedOnFirstUse() throws Exception {
+        PropertySource<?> app = app();
+        assertThat(String.valueOf(app.getProperty("spring.datasource.hikari.minimum-idle")))
+                .isEqualTo(String.valueOf(app.getProperty("spring.datasource.hikari.maximum-pool-size")));
+        assertThat(Long.parseLong(String.valueOf(app.getProperty("spring.datasource.hikari.max-lifetime"))))
+                .isGreaterThanOrEqualTo(3_600_000);
+        assertThat(String.valueOf(app.getProperty("spring.datasource.hikari.data-source-properties.prepareThreshold")))
+                .isEqualTo("1");
+    }
 }
