@@ -96,6 +96,10 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#100](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/100)).
 
 ### Changed
+- `/live` refreshes every 3 minutes, as often as boards are checked, instead of every minute, and stops after 30
+  minutes nobody uses it. One tab left open all day used half the site's daily byte budget, and two used all of
+  it, after which every visitor got 503 until midnight UTC. The matcher no longer loads every user in a job family
+  for a posting whose place none of them could fit ([#234](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/234)).
 - EarlyBird sends far less over the network, so it stays inside Render's free 5 GB a month. It had used 4.47 GB by
   22 December and would have been suspended around the 25th. It still checks every company as often and keeps
   every job. What changed: a list that hasn't changed since the last check only updates the board's times, instead

@@ -115,6 +115,9 @@ public class Matcher implements InitializingBean, RecentMatches {
             // never an instant or digest alert.
             return List.of();
         }
+        if (!MatchRules.couldFitAnyone(tp.tags())) {
+            return List.of(); // issue #234: abroad and not remote to India; every candidate would fail on place
+        }
         record Scored(Candidate candidate, Match match, Route route) {}
         List<Scored> scored = new ArrayList<>();
         for (Candidate c : matches.candidates(tp.tags().roleCategory(), postingId)) {
