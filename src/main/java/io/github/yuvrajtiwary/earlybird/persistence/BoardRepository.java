@@ -49,6 +49,21 @@ public class BoardRepository {
                 .update() == 1;
     }
 
+    /** A board as seed loading compares it with the seed file: its key and website domain (null if none). */
+    public record Stored(Source source, String token, String domain) {}
+
+    /**
+     * Every board's key and domain, enabled or not, so seed loading writes only boards that are new or whose domain
+     * changed (issue #247). Reading them is data coming in, which Render doesn't bill; writing all ~1,200 seed boards
+     * on every start was ~2,300 statements, about 0.35 MB going out.
+     */
+    public List<Stored> findAllStored() {
+        return jdbc.sql("select source, token, domain from boards")
+                .query((rs, row) -> new Stored(Sql.enumOf(Source.class, rs.getString("source")), rs.getString("token"),
+                        rs.getString("domain")))
+                .list();
+    }
+
     public Optional<Board> findById(long id) {
         return jdbc.sql("select * from boards where id = :id").param("id", id).query(BoardRepository::map).optional();
     }
