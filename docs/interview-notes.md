@@ -323,7 +323,7 @@ One section per build block: what was built, why, the alternatives, what breaks 
   - A Telegram 4xx on an alert now dead-letters the event too.
 - **`DeadLetterNotifier`** (group `eb-admin`) turns dead letters into admin notices. `/admin` shows the Kafka status, the dead-letter count and the Redis status.
 - **`KafkaMonitor`:**
-  - checks the five topics at startup (auto-creation is off) and the cluster every 30 s;
+  - checks the five topics at startup (auto-creation is off) and the cluster once a minute, with one request;
   - health is `DEGRADED` while Kafka is unreachable, and publishing fails at once;
   - the admin is told after 5 minutes;
   - consumers that couldn't even be created are started once Kafka answers.

@@ -1,6 +1,7 @@
 package io.github.yuvrajtiwary.earlybird.poller;
 
 import io.github.yuvrajtiwary.earlybird.common.NetworkTraffic;
+import io.github.yuvrajtiwary.earlybird.common.ProbeTraffic;
 import io.github.yuvrajtiwary.earlybird.config.ConditionalOnRole;
 import io.github.yuvrajtiwary.earlybird.config.EarlyBirdProperties;
 import io.github.yuvrajtiwary.earlybird.config.Role;
@@ -13,7 +14,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.Iterator;
-import java.util.OptionalLong;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,8 +28,11 @@ import org.springframework.stereotype.Service;
  *
  * <p>At every planning round ({@link CheckPlanner}, every 9 minutes) it
  * <ol>
- *   <li>adds what the container sent since the last round ({@link NetworkTraffic}, the kernel's own count) to the
- *       month's total in Postgres, so restarts lose nothing but the last few minutes of a stopping instance;</li>
+ *   <li>adds what the container sent since the last round to the month's total in Postgres, so restarts lose nothing
+ *       but the last few minutes of a stopping instance. Issue #245: counted as Render bills it, the data and not the
+ *       packets' headers ({@link NetworkTraffic#sent}, from the kernel's own count), less the answers to
+ *       Render's own health checks ({@link ProbeTraffic}), which never reach the internet. The whole count was
+ *       ~1.8 times Render's figure;</li>
  *   <li>works out the rate the rest of the month allows: {@link #TARGET_SHARE} of the allowance, less what's used,
  *       spread over the hours left (UTC months);</li>
  *   <li>moves the board checks' byte budget toward it, by the gap between that rate and the rate measured over the last
@@ -52,7 +56,7 @@ public class EgressGovernor {
 
     /**
      * The share of the allowance the month is planned to use. The rest (100 MB of 5 GB) covers the minutes a stopping
-     * instance doesn't record and any gap between the kernel's count and Render's.
+     * instance doesn't record and any gap between the count and Render's.
      */
     static final double TARGET_SHARE = 0.98;
     /** Past this share of the allowance, checks drop to the minimum at once. */
@@ -92,6 +96,7 @@ public class EgressGovernor {
     static final double REAL_BYTES_PER_ESTIMATED = 1.6;
 
     private final NetworkTraffic network;
+    private final ProbeTraffic probes;
     private final EgressRepository months;
     private final long monthlyBytes;
     private final AtomicLong monthBytes = new AtomicLong(-1);
@@ -103,11 +108,20 @@ public class EgressGovernor {
     /** No counter on this system: the month's bytes are estimated from the plan instead (see {@link #estimate}). */
     private final boolean estimating;
 
-    private record Sample(Instant at, long sent) {}
+    private record Sample(Instant at, long total) {}
 
     private final Deque<Sample> samples = new ArrayDeque<>();
-    /** The counter at the last round, or when this process started, so a restarted container counts nothing twice. */
+    /**
+     * The kernel's byte count at the last round, or when this process started, so a restarted container counts
+     * nothing twice (or the estimate's, without a counter).
+     */
     private Long lastSent;
+    /** The data in it ({@link NetworkTraffic.Sent#dataBytes}). */
+    private long lastData;
+    /** {@link ProbeTraffic#bytes} at the last round. */
+    private long lastProbes;
+    /** What this process has added to the month's total: the measured rate is taken from it. */
+    private long counted;
     private double estimatedSent;
     private Instant lastStep;
     private Double budgetKb;
@@ -117,20 +131,24 @@ public class EgressGovernor {
     private boolean warnedUnread;
 
     @Autowired // the other constructor is for unit tests
-    public EgressGovernor(NetworkTraffic network, EgressRepository months, EarlyBirdProperties props,
-            MeterRegistry meters) {
-        this(network, months, props.scheduler().egressMonthlyMb() * 1_000_000L, meters);
+    public EgressGovernor(NetworkTraffic network, ProbeTraffic probes, EgressRepository months,
+            EarlyBirdProperties props, MeterRegistry meters) {
+        this(network, probes, months, props.scheduler().egressMonthlyMb() * 1_000_000L, meters);
     }
 
-    EgressGovernor(NetworkTraffic network, EgressRepository months, long monthlyBytes, MeterRegistry meters) {
+    EgressGovernor(NetworkTraffic network, ProbeTraffic probes, EgressRepository months, long monthlyBytes,
+            MeterRegistry meters) {
         this.network = network;
+        this.probes = probes;
         this.months = months;
         this.monthlyBytes = monthlyBytes;
         this.allowance = new AtomicLong(monthlyBytes);
         // On Kubernetes a crashed container restarts in the same network namespace, so the counter goes on from
         // what the last process already recorded.
-        OptionalLong atStart = network.sentBytes();
-        this.lastSent = atStart.isPresent() ? atStart.getAsLong() : null;
+        Optional<NetworkTraffic.Sent> atStart = network.sent();
+        this.lastSent = atStart.map(NetworkTraffic.Sent::bytes).orElse(null);
+        this.lastData = atStart.map(NetworkTraffic.Sent::dataBytes).orElse(0L);
+        this.lastProbes = probes.bytes();
         this.estimating = monthlyBytes > 0 && atStart.isEmpty();
         estimatedGauge.set(estimating ? 1 : 0);
         meters.gauge("earlybird.egress.estimated", estimatedGauge);
@@ -153,24 +171,33 @@ public class EgressGovernor {
             }
             return Double.POSITIVE_INFINITY;
         }
-        long sent;
+        long added;
         if (estimating) {
             if (!warnedUnread) {
                 log.warn("Bandwidth governor estimating: this system has no /proc/self/net/dev, so the month's bytes "
                         + "are estimated from the check plan");
                 warnedUnread = true;
             }
-            sent = estimate(now);
+            long estimated = estimate(now);
+            added = lastSent == null ? estimated : estimated - lastSent;
+            lastSent = estimated;
         } else {
-            OptionalLong counted = network.sentBytes();
-            if (counted.isEmpty()) { // it was readable at the start: skip this round rather than guess
+            Optional<NetworkTraffic.Sent> read = network.sent();
+            if (read.isEmpty()) { // it was readable at the start: skip this round rather than guess
                 return budgetKb == null ? MIN_BUDGET_KB : budgetKb;
             }
-            sent = counted.getAsLong();
+            NetworkTraffic.Sent sent = read.get();
+            // A byte count lower than last time belongs to a new network namespace: count it from zero. The data can
+            // dip a little on its own (see NetworkTraffic.Sent), which adds nothing rather than restarting the count.
+            boolean restarted = lastSent == null || sent.bytes() < lastSent;
+            added = restarted ? sent.dataBytes() : Math.max(0, sent.dataBytes() - lastData);
+            lastSent = sent.bytes();
+            lastData = sent.dataBytes();
+            long probed = probes.bytes(); // the estimate never included the health checks
+            added = Math.max(0, added - Math.max(0, probed - lastProbes));
+            lastProbes = probed;
         }
-        // A counter lower than last time belongs to a new network namespace: count it from zero.
-        long added = lastSent == null || sent < lastSent ? sent : sent - lastSent;
-        lastSent = sent;
+        counted += added;
         LocalDate month = LocalDate.ofInstant(now, ZoneOffset.UTC).withDayOfMonth(1);
         if (budgetKb == null) {
             budgetKb = months.lastCheckBudgetKb().orElse(null);
@@ -180,7 +207,7 @@ public class EgressGovernor {
         double hoursLeft = Math.max(1, Duration.between(now, month.plusMonths(1).atStartOfDay(ZoneOffset.UTC)
                 .toInstant()).toSeconds() / 3600.0);
         double allowed = Math.max(0, monthlyBytes * TARGET_SHARE - total.sentBytes()) / hoursLeft;
-        Double measured = measure(now, sent);
+        Double measured = measure(now, counted);
         if (budgetKb == null) {
             budgetKb = clamp(allowed / 1000 - OTHER_TRAFFIC_GUESS_KB);
         }
@@ -238,12 +265,12 @@ public class EgressGovernor {
         return Math.round(estimatedSent);
     }
 
-    /** Bytes an hour over the last {@link #RATE_WINDOW}, or null until {@link #MIN_RATE_WINDOW} has passed. */
-    private Double measure(Instant now, long sent) {
-        if (!samples.isEmpty() && sent < samples.peekLast().sent()) {
-            samples.clear(); // a new counter
-        }
-        samples.addLast(new Sample(now, sent));
+    /**
+     * Bytes an hour over the last {@link #RATE_WINDOW}, or null until {@link #MIN_RATE_WINDOW} has passed, from
+     * {@code total}, what this process has counted so far.
+     */
+    private Double measure(Instant now, long total) {
+        samples.addLast(new Sample(now, total));
         // Drop the oldest sample while the next one still reaches back a whole window.
         while (samples.size() > 2) {
             Iterator<Sample> oldest = samples.iterator();
@@ -258,7 +285,7 @@ public class EgressGovernor {
         if (seconds < MIN_RATE_WINDOW.toSeconds()) {
             return null;
         }
-        return (sent - first.sent()) * 3600.0 / seconds;
+        return (total - first.total()) * 3600.0 / seconds;
     }
 
     private static double clamp(double kb) {

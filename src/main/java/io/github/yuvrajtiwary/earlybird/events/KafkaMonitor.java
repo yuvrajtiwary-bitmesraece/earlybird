@@ -13,19 +13,20 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.DescribeTopicsOptions;
 import org.apache.kafka.clients.admin.ListOffsetsOptions;
-import org.apache.kafka.clients.admin.ListTopicsOptions;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.health.contributor.Health;
@@ -37,7 +38,7 @@ import org.springframework.context.SmartLifecycle;
  * <ul>
  *   <li>right after startup, checks that the five topics exist (topics are never auto-created) and logs a clear
  *       error naming any that don't;
- *   <li>every 30 s, checks that the cluster answers. While it doesn't, health is {@code DEGRADED}, not
+ *   <li>every minute, checks that the cluster answers. While it doesn't, health is {@code DEGRADED}, not
  *       {@code DOWN}: the app keeps working, events wait in Postgres, and the outbox relay publishes them later.
  *       Meanwhile the bus fails publishes at once instead of waiting 10 s for each;
  *   <li>after 5 minutes unreachable, tells the admin on Telegram;
@@ -57,7 +58,11 @@ public class KafkaMonitor implements SmartLifecycle {
     }
 
     public static final Status DEGRADED = new Status("DEGRADED");
-    static final Duration INTERVAL = Duration.ofSeconds(30);
+    /**
+     * Issue #245: once a minute, not every 30 s. Each check is a request Render counts against the month's 5 GB, and
+     * an outage is still noticed within a minute, long before the {@link #ALERT_AFTER} alert.
+     */
+    static final Duration INTERVAL = Duration.ofSeconds(60);
     static final Duration TIMEOUT = Duration.ofSeconds(10);
     static final Duration ALERT_AFTER = Duration.ofMinutes(5);
     static final int PARTITIONS = 2;
@@ -96,7 +101,7 @@ public class KafkaMonitor implements SmartLifecycle {
         whenReachable.add(action);
     }
 
-    /** One check. Runs every 30 s on the monitor's thread; tests call it directly. */
+    /** One check. Runs every minute on the monitor's thread; tests call it directly. */
     public synchronized void probe() {
         Map<String, Integer> found;
         try {
@@ -285,20 +290,29 @@ public class KafkaMonitor implements SmartLifecycle {
             }
         }
 
+        /**
+         * One request (issue #245): the wanted topics are described directly, and a topic that doesn't exist comes
+         * back as {@link UnknownTopicOrPartitionException} on its own. Listing every topic first doubled the
+         * requests of a check.
+         */
         @Override
         public Map<String, Integer> partitions(Collection<String> wanted, Duration timeout) throws Exception {
             int ms = (int) timeout.toMillis();
-            Admin admin = admin();
-            Set<String> existing = admin.listTopics(new ListTopicsOptions().timeoutMs(ms)).names()
-                    .get(ms, TimeUnit.MILLISECONDS);
-            List<String> present = wanted.stream().filter(existing::contains).toList();
-            if (present.isEmpty()) {
-                return Map.of();
-            }
-            Map<String, TopicDescription> described = admin.describeTopics(present,
-                    new DescribeTopicsOptions().timeoutMs(ms)).allTopicNames().get(ms, TimeUnit.MILLISECONDS);
+            Map<String, KafkaFuture<TopicDescription>> described = admin().describeTopics(List.copyOf(wanted),
+                    new DescribeTopicsOptions().timeoutMs(ms)).topicNameValues();
             Map<String, Integer> partitions = new HashMap<>();
-            described.forEach((name, d) -> partitions.put(name, d.partitions().size()));
+            long deadline = System.nanoTime() + timeout.toNanos();
+            for (var entry : described.entrySet()) {
+                long left = Math.max(1, deadline - System.nanoTime());
+                try {
+                    TopicDescription d = entry.getValue().get(left, TimeUnit.NANOSECONDS);
+                    partitions.put(entry.getKey(), d.partitions().size());
+                } catch (ExecutionException e) {
+                    if (!(e.getCause() instanceof UnknownTopicOrPartitionException)) {
+                        throw e; // Kafka didn't answer: the check fails
+                    }
+                }
+            }
             return partitions;
         }
 

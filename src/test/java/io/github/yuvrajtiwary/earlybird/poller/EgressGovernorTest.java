@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import io.github.yuvrajtiwary.earlybird.common.NetworkTraffic;
+import io.github.yuvrajtiwary.earlybird.common.ProbeTraffic;
 import io.github.yuvrajtiwary.earlybird.persistence.EgressRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
@@ -21,7 +22,6 @@ import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -37,6 +37,7 @@ class EgressGovernorTest {
     private static final LocalDate JANUARY = LocalDate.parse("2027-01-01");
 
     private final NetworkTraffic network = mock(NetworkTraffic.class);
+    private final ProbeTraffic probes = mock(ProbeTraffic.class);
     private final EgressRepository months = mock(EgressRepository.class);
     private final Map<LocalDate, Long> stored = new HashMap<>();
     private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
@@ -51,12 +52,17 @@ class EgressGovernorTest {
         });
         when(months.lastCheckBudgetKb()).thenReturn(Optional.empty());
         stored.put(DECEMBER, 4_500_000_000L);
-        when(network.sentBytes()).thenReturn(OptionalLong.of(0)); // a container that just started
-        governor = new EgressGovernor(network, months, MONTHLY, meters);
+        when(network.sent()).thenReturn(sent(0)); // a container that just started
+        governor = new EgressGovernor(network, probes, months, MONTHLY, meters);
+    }
+
+    /** A counter reading whose bytes are all data, as most tests need. */
+    private static Optional<NetworkTraffic.Sent> sent(long bytes) {
+        return Optional.of(new NetworkTraffic.Sent(bytes, 0, bytes));
     }
 
     private double round(Instant at, long sent) {
-        when(network.sentBytes()).thenReturn(OptionalLong.of(sent));
+        when(network.sent()).thenReturn(sent(sent));
         return governor.checkBudgetKb(at);
     }
 
@@ -68,8 +74,8 @@ class EgressGovernorTest {
 
     @Test
     void offWithNoAllowance() {
-        var off = new EgressGovernor(network, months, 0, new SimpleMeterRegistry());
-        when(network.sentBytes()).thenReturn(OptionalLong.of(1));
+        var off = new EgressGovernor(network, probes, months, 0, new SimpleMeterRegistry());
+        when(network.sent()).thenReturn(sent(1));
 
         assertThat(off.checkBudgetKb(NOW)).isInfinite();
         assertThat(off.share()).isEqualTo(1);
@@ -82,9 +88,9 @@ class EgressGovernorTest {
      */
     @Test
     void withoutACounterTheBytesAreEstimatedFromThePlan() {
-        when(network.sentBytes()).thenReturn(OptionalLong.empty());
+        when(network.sent()).thenReturn(Optional.empty());
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        var estimating = new EgressGovernor(network, months, MONTHLY, registry);
+        var estimating = new EgressGovernor(network, probes, months, MONTHLY, registry);
 
         double first = estimating.checkBudgetKb(NOW);
         estimating.planned(100);
@@ -101,13 +107,60 @@ class EgressGovernorTest {
     /** On Kubernetes a crashed container restarts with its counter: what the last process recorded isn't added again. */
     @Test
     void bytesSentBeforeThisProcessStartedAreNotCountedAgain() {
-        when(network.sentBytes()).thenReturn(OptionalLong.of(7_000_000));
-        var restarted = new EgressGovernor(network, months, MONTHLY, new SimpleMeterRegistry());
-        when(network.sentBytes()).thenReturn(OptionalLong.of(7_500_000));
+        when(network.sent()).thenReturn(sent(7_000_000));
+        var restarted = new EgressGovernor(network, probes, months, MONTHLY, new SimpleMeterRegistry());
+        when(network.sent()).thenReturn(sent(7_500_000));
 
         restarted.checkBudgetKb(NOW);
 
         verify(months).add(DECEMBER, 500_000, null, NOW);
+    }
+
+    /**
+     * Issue #245: what's added is the data, not the packets' headers. The data can dip a little on its own (packets
+     * with fewer headers than any TCP one); that adds nothing, where taking it for a new container would add every byte
+     * it ever sent. A lower byte count is a new container, counted from zero.
+     */
+    @Test
+    void theDataIsAddedAndOnlyALowerByteCountIsANewContainer() {
+        when(months.lastCheckBudgetKb()).thenReturn(Optional.of(500.0));
+        when(network.sent()).thenReturn(Optional.of(new NetworkTraffic.Sent(2_000_000, 10_000, 1_400_000)));
+        governor.checkBudgetKb(NOW);
+        verify(months).add(DECEMBER, 1_400_000, 500.0, NOW);
+
+        when(network.sent()).thenReturn(Optional.of(new NetworkTraffic.Sent(2_000_100, 10_010, 1_399_990)));
+        governor.checkBudgetKb(NOW.plus(Duration.ofMinutes(9)));
+        verify(months).add(eq(DECEMBER), eq(0L), any(), eq(NOW.plus(Duration.ofMinutes(9))));
+
+        when(network.sent()).thenReturn(Optional.of(new NetworkTraffic.Sent(2_600_100, 11_010, 1_945_990)));
+        governor.checkBudgetKb(NOW.plus(Duration.ofMinutes(18)));
+        verify(months).add(eq(DECEMBER), eq(546_000L), any(), eq(NOW.plus(Duration.ofMinutes(18))));
+
+        when(network.sent()).thenReturn(Optional.of(new NetworkTraffic.Sent(30_000, 300, 15_000)));
+        governor.checkBudgetKb(NOW.plus(Duration.ofMinutes(27)));
+        verify(months).add(eq(DECEMBER), eq(15_000L), any(), eq(NOW.plus(Duration.ofMinutes(27))));
+    }
+
+    /**
+     * Issue #245: Render's own health checks are answered inside its network and not billed, so their bytes come off
+     * the counter, for the month's total and for the measured rate alike.
+     */
+    @Test
+    void answersToRendersHealthChecksAreNotCounted() {
+        when(months.lastCheckBudgetKb()).thenReturn(Optional.of(500.0));
+        when(probes.bytes()).thenReturn(100_000L);
+        round(NOW, 1_000_000);
+        verify(months).add(DECEMBER, 900_000, 500.0, NOW);
+
+        when(probes.bytes()).thenReturn(300_000L);
+        round(NOW.plus(Duration.ofMinutes(30)), 1_500_000);
+        verify(months).add(DECEMBER, 300_000, 500.0, NOW.plus(Duration.ofMinutes(30)));
+        assertThat(meters.get("earlybird.egress.measured.bytes.per.hour").gauge().value()).as("0.3 MB in 30 min")
+                .isEqualTo(600_000);
+
+        when(probes.bytes()).thenReturn(900_000L); // more than the counter moved: nothing, never less than nothing
+        round(NOW.plus(Duration.ofMinutes(40)), 1_600_000);
+        verify(months).add(eq(DECEMBER), eq(0L), any(), eq(NOW.plus(Duration.ofMinutes(40))));
     }
 
     /** A counter that could be read at the start and can't now: the round is skipped, not guessed. */
@@ -115,7 +168,7 @@ class EgressGovernorTest {
     void aRoundWhoseCounterCantBeReadIsSkipped() {
         when(months.lastCheckBudgetKb()).thenReturn(Optional.of(900.0));
         round(NOW, 1_000);
-        when(network.sentBytes()).thenReturn(OptionalLong.empty());
+        when(network.sent()).thenReturn(Optional.empty());
 
         assertThat(governor.checkBudgetKb(NOW.plus(Duration.ofMinutes(9)))).isEqualTo(900.0);
         verify(months, never()).add(any(), anyLong(), any(), eq(NOW.plus(Duration.ofMinutes(9))));
@@ -152,10 +205,10 @@ class EgressGovernorTest {
         assertThat(fell).isCloseTo(2000 + (allowed(4_502_000_000L, NOW.plus(Duration.ofMinutes(20))) - 6_000_000)
                 / 1000 / 6, within(0.01)); // 20 minutes of a 2-hour response
 
-        var other = new EgressGovernor(network, months, MONTHLY, new SimpleMeterRegistry());
-        when(network.sentBytes()).thenReturn(OptionalLong.of(10_000_000));
+        var other = new EgressGovernor(network, probes, months, MONTHLY, new SimpleMeterRegistry());
+        when(network.sent()).thenReturn(sent(10_000_000));
         other.checkBudgetKb(NOW);
-        when(network.sentBytes()).thenReturn(OptionalLong.of(10_100_000)); // 0.3 MB an hour
+        when(network.sent()).thenReturn(sent(10_100_000)); // 0.3 MB an hour
         assertThat(other.checkBudgetKb(NOW.plus(Duration.ofMinutes(20)))).isGreaterThan(2000);
     }
 
@@ -208,10 +261,10 @@ class EgressGovernorTest {
 
         stored.put(DECEMBER, 0L);
         when(months.lastCheckBudgetKb()).thenReturn(Optional.of(49_900.0));
-        var roomy = new EgressGovernor(network, months, MONTHLY, new SimpleMeterRegistry());
-        when(network.sentBytes()).thenReturn(OptionalLong.of(0));
+        var roomy = new EgressGovernor(network, probes, months, MONTHLY, new SimpleMeterRegistry());
+        when(network.sent()).thenReturn(sent(0));
         roomy.checkBudgetKb(NOW);
-        when(network.sentBytes()).thenReturn(OptionalLong.of(1));
+        when(network.sent()).thenReturn(sent(1));
         assertThat(roomy.checkBudgetKb(NOW.plus(Duration.ofMinutes(30)))).isEqualTo(EgressGovernor.MAX_BUDGET_KB);
     }
 
