@@ -358,9 +358,13 @@ public class BoardChecker {
                     .increment();
         }
         boolean asBaseline = baseline || flood;
+        // Issue #226: describing can leave jobs out (gone, or Workday asked us to slow down); those stay new.
+        boolean leftOut = false;
         if (!asBaseline && fresh.stream().anyMatch(j -> j.description() == null)) {
             try {
+                int asked = fresh.size();
                 fresh = source.describe(board.token(), fresh);
+                leftOut = fresh.size() < asked;
             } catch (SourceException e) {
                 // Nothing written yet, so next tick sees these jobs as new again and retries.
                 if (e.kind() == SourceException.Kind.DEFERRED) {
@@ -399,7 +403,11 @@ public class BoardChecker {
         });
         // A partial list counts no misses, so it can't tell whether a job it left out is counting them.
         boolean settled = listed.complete() ? applied.misses().settled() : last != null && last.settled();
-        lastLists.put(board.id(), new LastList(ids, listed.complete(), settled, now, now));
+        if (leftOut) {
+            lastLists.remove(board.id()); // the jobs describing left out aren't stored: compare in full next time
+        } else {
+            lastLists.put(board.id(), new LastList(ids, listed.complete(), settled, now, now));
+        }
 
         // 5. After commit: announce.
         publishDiscovered(board, applied.inserted());

@@ -295,6 +295,25 @@ class BoardCheckerTest {
         verify(postings, times(2)).findExternalIds(anyLong(), anyList());
     }
 
+    /**
+     * Issue #226: describing stopped at a 429 after R1, so R2 wasn't stored. The same list next time must still be
+     * compared, or R2 would never be found.
+     */
+    @Test
+    void aJobDescribingLeftOutIsLookedForAgainInTheSameList() {
+        listsAreStoredAndSettled(list(true, "R1", "R2"), list(true, "R1", "R2"));
+        when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
+        SourceJob r1 = listedJob("R1");
+        when(workday.describe(anyString(), anyList())).thenReturn(List.of(new SourceJob(r1.externalId(), r1.title(),
+                r1.url(), r1.locationRaw(), r1.departments(), r1.publishedAt(), "Described.")));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+
+        verify(postings, times(2)).findExternalIds(anyLong(), anyList());
+        verify(workday, times(2)).describe(anyString(), anyList());
+    }
+
     /** A job left out once is still open and counts one miss; the same list again must give it the second. */
     @Test
     void aJobStillCountingMissesIsComparedAgain() {
