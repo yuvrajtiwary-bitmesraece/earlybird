@@ -177,10 +177,13 @@ class WorkdaySourceTest {
                   {"descriptor": "United States of America", "id": "bc33", "count": 3}]}]}""")));
 
         FetchResult.Jobs listed = (FetchResult.Jobs) source.fetch("acme.wd1.Careers", null, false);
+        FetchResult.Jobs later = (FetchResult.Jobs) source.fetch("acme.wd1.Careers", listed.etag(), false);
 
         assertThat(listed.jobs()).isEmpty();
         assertThat(listed.complete()).isTrue();
-        wm.verify(1, postRequestedFor(urlPathEqualTo("/workday/acme.wd1/wday/cxs/acme/Careers/jobs")));
+        assertThat(later.jobs()).isEmpty();
+        // Asked again, not answered from memory: only live answers count towards the guard on a sudden empty list.
+        wm.verify(2, postRequestedFor(urlPathEqualTo("/workday/acme.wd1/wday/cxs/acme/Careers/jobs")));
     }
 
     /** A first page without a total must not end the list early: a cut list called whole would close jobs. */
