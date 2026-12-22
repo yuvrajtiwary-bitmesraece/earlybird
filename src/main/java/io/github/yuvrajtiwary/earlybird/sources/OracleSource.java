@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,8 +37,12 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <p>Kept cheap like {@link WorkdaySource}: India only, by the location facet, cached per board; a regular check reads
  * pages until one holds a job posted {@value #RECENT_DAYS}+ days ago (usually one) and is partial, so it closes
- * nothing; one full India list a day (IST) closes jobs, and the board's etag column keeps {@code full:<day>}, since the
- * API has no ETag; descriptions come one call per new job.
+ * nothing; a full India list every {@value #HOURS_PER_FULL_LIST} hours (IST) closes jobs, and the board's etag column
+ * keeps {@code full:<day>/<part of the day>}, since the API has no ETag; descriptions come one call per new job.
+ *
+ * <p>Issue #224: many jobs go live dated days back (in December, 81 in two weeks, 2 to 37 days back), so they sort
+ * below the newest page and only a full list finds them. Once a day, that was up to a day late; four times a day, it's
+ * at most six hours, for a few more pages a day on the dozen sites with over 25 jobs in India.
  */
 public final class OracleSource implements JobSource {
 
@@ -51,6 +56,8 @@ public final class OracleSource implements JobSource {
     /** 1,000 India jobs; Oracle had 452 on 2026-12-02. */
     static final int MAX_PAGES_FULL = 40;
     static final String FULL_LIST_MARK = "full:";
+    /** A full list starts at 00:00, 06:00, 12:00 and 18:00 IST, at each board's first check from then. */
+    static final int HOURS_PER_FULL_LIST = 6;
     static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final Pattern SITE = Pattern.compile("[A-Za-z0-9_]{1,40}");
     private static final Pattern ID = Pattern.compile("[0-9]{1,20}");
@@ -100,9 +107,9 @@ public final class OracleSource implements JobSource {
         Site site = Site.of(token);
         String base = base(site);
         Instant now = clock.instant();
-        String today = FULL_LIST_MARK + LocalDate.ofInstant(now, IST);
-        boolean full = !today.equals(etag);
-        String nextEtag = full ? today : etag;
+        String part = fullListMark(now);
+        boolean full = !part.equals(etag);
+        String nextEtag = full ? part : etag;
 
         Long india = full ? null : indiaIds.get(token);
         if (india == null) {
@@ -187,6 +194,12 @@ public final class OracleSource implements JobSource {
                     posted == null ? job.publishedAt() : posted, description(info)));
         }
         return described;
+    }
+
+    /** "full:2026-12-02/2": the part of the IST day a full list was read in, 0 to 3 from midnight. */
+    static String fullListMark(Instant now) {
+        ZonedDateTime ist = now.atZone(IST);
+        return FULL_LIST_MARK + ist.toLocalDate() + "/" + ist.getHour() / HOURS_PER_FULL_LIST;
     }
 
     private String base(Site site) {

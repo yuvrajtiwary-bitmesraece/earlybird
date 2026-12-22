@@ -63,7 +63,7 @@ class OracleSourceTest {
 
         assertThat(result.jobs()).hasSize(27);
         assertThat(result.complete()).isTrue();
-        assertThat(result.etag()).isEqualTo("full:2026-12-02");
+        assertThat(result.etag()).isEqualTo("full:2026-12-02/2"); // 15:30 IST, the day's third part
         SourceJob first = result.jobs().getFirst();
         assertThat(first.externalId()).isEqualTo("340054");
         assertThat(first.title()).isEqualTo("Principal Product Manager - Oracle APEX Technical Evangelist");
@@ -81,12 +81,42 @@ class OracleSourceTest {
         OracleSource oracle = source(fourth);
         oracle.fetch(TOKEN, null, false); // the day's full list, which also learns India's id
 
-        var result = (FetchResult.Jobs) oracle.fetch(TOKEN, "full:2026-12-04", false);
+        var result = (FetchResult.Jobs) oracle.fetch(TOKEN, "full:2026-12-04/2", false);
 
         assertThat(result.jobs()).hasSize(25);
         assertThat(result.complete()).isFalse();
+        assertThat(result.etag()).isEqualTo("full:2026-12-04/2");
         wm.verify(1, getRequestedFor(urlPathEqualTo(LIST)).withQueryParam("finder", containing("offset=25,")));
         wm.verify(1, getRequestedFor(urlPathEqualTo(LIST)).withQueryParam("finder", matching(".*offset=0,sortBy.*")));
+    }
+
+    /**
+     * Issue #224: a job that goes live dated days back sorts below the newest page, so only a full list finds it; one
+     * every six hours finds it at most six hours late, not a day. A list from earlier the same day, or the old
+     * once-a-day mark, is due again.
+     */
+    @Test
+    void theWholeListIsReadAgainInEachQuarterOfTheDay() {
+        Instant fourth = Instant.parse("2026-12-04T10:00:00Z"); // 15:30 IST
+        OracleSource oracle = source(fourth);
+
+        for (String earlier : new String[] {"full:2026-12-04/1", "full:2026-12-04", "full:2026-12-03/2", null}) {
+            var result = (FetchResult.Jobs) oracle.fetch(TOKEN, earlier, false);
+
+            assertThat(result.complete()).as(String.valueOf(earlier)).isTrue();
+            assertThat(result.jobs()).as(String.valueOf(earlier)).hasSize(27);
+            assertThat(result.etag()).isEqualTo("full:2026-12-04/2");
+        }
+    }
+
+    @Test
+    void theDaysQuartersStartAtMidnightSixNoonAndSixInIndia() {
+        assertThat(OracleSource.fullListMark(Instant.parse("2026-12-03T18:29:59Z"))).isEqualTo("full:2026-12-03/3");
+        assertThat(OracleSource.fullListMark(Instant.parse("2026-12-03T18:30:00Z"))).isEqualTo("full:2026-12-04/0");
+        assertThat(OracleSource.fullListMark(Instant.parse("2026-12-04T00:29:59Z"))).isEqualTo("full:2026-12-04/0");
+        assertThat(OracleSource.fullListMark(Instant.parse("2026-12-04T00:30:00Z"))).isEqualTo("full:2026-12-04/1");
+        assertThat(OracleSource.fullListMark(Instant.parse("2026-12-04T06:30:00Z"))).isEqualTo("full:2026-12-04/2");
+        assertThat(OracleSource.fullListMark(Instant.parse("2026-12-04T12:30:00Z"))).isEqualTo("full:2026-12-04/3");
     }
 
     @Test
