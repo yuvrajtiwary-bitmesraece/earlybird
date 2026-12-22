@@ -12,6 +12,7 @@ import io.github.yuvrajtiwary.earlybird.persistence.PostingTags.Tagger;
 import io.github.yuvrajtiwary.earlybird.persistence.PostingTags.WorkMode;
 import io.github.yuvrajtiwary.earlybird.persistence.Profile;
 import io.github.yuvrajtiwary.earlybird.persistence.RoleCategory;
+import io.github.yuvrajtiwary.earlybird.profiles.LocationChoice;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -120,6 +121,39 @@ class MatchRulesTest {
         assertThat(MatchRules.locationFit(j, user(List.of(), false, true, 0, false, List.of()))).isEqualTo(worldwideFit);
         assertThat(MatchRules.locationFit(j, user(List.of("Bengaluru"), false, false, 0, false, List.of())))
                 .as("city-only users don't get remote jobs").isNull();
+    }
+
+    /**
+     * Issue #234: the matcher skips loading candidates when no one could fit the place. That must be exactly when a
+     * user who chose every option still gets no location fit, or someone would miss a job.
+     */
+    @ParameterizedTest(name = "{0} in {1} / remote {2} {3} -> {4}")
+    @CsvSource(value = {
+        "ONSITE,  London,           UNKNOWN,   '',    false",
+        "ONSITE,  Gurgaon,          UNKNOWN,   '',    true",
+        "HYBRID,  Bangalore,        UNKNOWN,   '',    true",
+        "UNKNOWN, Pune,             UNKNOWN,   '',    true",
+        "ONSITE,  Singapore;Mumbai, UNKNOWN,   '',    true",
+        "ONSITE,  Singapore;Dubai,  UNKNOWN,   '',    false",
+        "ONSITE,  '',               UNKNOWN,   IN,    false",
+        "REMOTE,  '',               WORLDWIDE, '',    true",
+        "REMOTE,  '',               UNKNOWN,   '',    true",
+        "REMOTE,  '',               COUNTRY,   US,    false",
+        "REMOTE,  Bengaluru,        COUNTRY,   US,    false",
+        "REMOTE,  '',               REGION,    GB;DE, false",
+        "REMOTE,  '',               REGION,    IN;SG, true",
+    })
+    void noOneCouldFitExactlyWhenEveryChoiceFails(WorkMode mode, String cities, RemoteScope scope, String countries,
+            boolean expected) {
+        PostingTags j = job(Seniority.JUNIOR, 0.0, true, EmploymentType.FULL_TIME, mode, scope,
+                cities.isBlank() ? List.of() : List.of(cities.split(";")),
+                countries.isBlank() ? List.of() : List.of(countries.split(";")), List.of());
+        List<String> everyCity = java.util.Arrays.stream(LocationChoice.values())
+                .filter(c -> MatchRules.CITY_GROUPS.containsKey(c)).map(LocationChoice::label).toList();
+        Profile everything = user(everyCity, true, true, 0, false, List.of());
+
+        assertThat(MatchRules.couldFitAnyone(j)).isEqualTo(expected)
+                .isEqualTo(MatchRules.locationFit(j, everything) != null);
     }
 
     // ------------------------------------------------------------------------------------------ experience

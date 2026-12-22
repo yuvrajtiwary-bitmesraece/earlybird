@@ -136,6 +136,26 @@ public final class MatchRules {
         return best;
     }
 
+    /**
+     * Whether any profile at all could fit the posting's place (issue #234): {@link #locationFit} is null for every
+     * user exactly when this is false, so the matcher needn't load anyone. Remote jobs need to be open to India
+     * (worldwide ones are); other jobs need one of the cities users can choose.
+     */
+    static boolean couldFitAnyone(PostingTags job) {
+        if (job.workMode() == WorkMode.REMOTE) {
+            return remoteOpenToIndia(job);
+        }
+        for (String raw : job.cities()) {
+            String city = Cities.normalize(raw);
+            for (Set<String> group : CITY_GROUPS.values()) {
+                if (group.contains(city)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean remoteOpenToIndia(PostingTags job) {
         return switch (job.remoteScope()) {
             case WORLDWIDE, UNKNOWN -> true;
