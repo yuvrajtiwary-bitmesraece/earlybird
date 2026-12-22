@@ -3,11 +3,9 @@ package io.github.yuvrajtiwary.earlybird.persistence;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.TreeMap;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -142,59 +140,54 @@ public class BoardRepository {
     }
 
     /**
-     * An enabled board, and how keen we are to check it: see {@link #heat}.
+     * An enabled board and what checking it has been worth lately (issue #243): the jobs users want that it posted.
      *
-     * @param hot     a new tech job in India or remote in the hot window
-     * @param fresher a fresher-friendly, junior, new-grad or intern tech job in India or remote, open now or first
-     *                seen in the fresher window (issue #100)
+     * @param relevant    tech jobs in India or remote first seen in the window, open or closed since: not a first
+     *                    check's baseline, not a repost, tagged with a tech role or not tagged yet (tagging takes a
+     *                    minute or two)
+     * @param fresher     those of them that are fresher-friendly, internships, or junior, new-grad or intern level
+     * @param openFresher a tech job of that kind in India or remote is open on the board now (issue #100; a job
+     *                    from the first check counts, so a board is valued for its entry-level hiring from day one)
      */
-    public record Heat(long id, Source source, int checkIntervalS, boolean hot, boolean fresher) {
-
-        /** A board with no fresher jobs. */
-        public Heat(long id, Source source, int checkIntervalS, boolean hot) {
-            this(id, source, checkIntervalS, hot, false);
-        }
-    }
+    public record BoardValue(long id, Source source, int checkIntervalS, Instant createdAt, int relevant, int fresher,
+            boolean openFresher) {}
 
     /**
-     * Every enabled board with its heat. Locations match {@code location}, a Postgres regex matched
-     * case-insensitively. Only tech jobs count: tagged with a tech role, or not tagged yet (tagging takes a minute
-     * or two), never {@code other}.
-     * <ul>
-     *   <li><b>Hot</b> (issue #18): a live (non-baseline) posting first seen since {@code hotSince}.</li>
-     *   <li><b>Fresher</b> (issue #100): a tagged posting that is fresher-friendly, an internship, or junior, new
-     *       grad or intern level, and either still open (a caught-up baseline job counts) or a live one first seen
-     *       since {@code fresherSince}.</li>
-     * </ul>
+     * Every enabled board with its value since {@code since} (see {@link BoardValue}). Locations match
+     * {@code location}, a Postgres regex matched case-insensitively.
      */
-    public List<Heat> heat(Instant hotSince, Instant fresherSince, String location) {
+    public List<BoardValue> values(Instant since, String location) {
         return jdbc.sql("""
-                        select b.id, b.source, b.check_interval_s,
-                               h.board_id is not null as hot, f.board_id is not null as fresher
+                        select b.id, b.source, b.check_interval_s, b.created_at,
+                               coalesce(v.relevant, 0) as relevant, coalesce(v.fresher, 0) as fresher,
+                               o.board_id is not null as open_fresher
                         from boards b
-                        left join (select distinct p.board_id from postings p
+                        left join (select p.board_id, count(*) as relevant,
+                                          count(*) filter (where t.fresher_friendly
+                                                           or t.employment_type = 'internship'
+                                                           or t.seniority in ('intern', 'new_grad', 'junior')) as fresher
+                                   from postings p
                                    left join posting_tags t on t.posting_id = p.id
-                                   where not p.baseline and p.first_seen_at >= :hotSince
+                                   where not p.baseline and not p.is_repost and p.first_seen_at >= :since
                                      and p.location_raw ~* :location
-                                     and (t.role_category is null or t.role_category <> 'other')) h
-                               on h.board_id = b.id
+                                     and (t.role_category is null or t.role_category <> 'other')
+                                   group by p.board_id) v
+                               on v.board_id = b.id
                         left join (select distinct p.board_id from postings p
                                    join posting_tags t on t.posting_id = p.id
-                                   where t.role_category <> 'other'
+                                   where p.closed_at is null and t.role_category <> 'other'
                                      and (t.fresher_friendly or t.employment_type = 'internship'
                                           or t.seniority in ('intern', 'new_grad', 'junior'))
-                                     and (p.closed_at is null
-                                          or (not p.baseline and p.first_seen_at >= :fresherSince))
-                                     and p.location_raw ~* :location) f
-                               on f.board_id = b.id
+                                     and p.location_raw ~* :location) o
+                               on o.board_id = b.id
                         where b.enabled
                         order by b.id
                         """)
-                .param("hotSince", Sql.ts(hotSince))
-                .param("fresherSince", Sql.ts(fresherSince))
+                .param("since", Sql.ts(since))
                 .param("location", location)
-                .query((rs, row) -> new Heat(rs.getLong("id"), Sql.enumOf(Source.class, rs.getString("source")),
-                        rs.getInt("check_interval_s"), rs.getBoolean("hot"), rs.getBoolean("fresher")))
+                .query((rs, row) -> new BoardValue(rs.getLong("id"), Sql.enumOf(Source.class, rs.getString("source")),
+                        rs.getInt("check_interval_s"), Sql.instant(rs, "created_at"), rs.getInt("relevant"),
+                        rs.getInt("fresher"), rs.getBoolean("open_fresher")))
                 .list();
     }
 
@@ -202,27 +195,27 @@ public class BoardRepository {
      * Stores new check intervals (issue #18) and returns how many boards changed. When a board's interval gets
      * shorter and it isn't failing, its next check moves forward to its last check plus the new interval, so a
      * board that just turned hot doesn't wait out its old, longer interval. A failing board keeps its backoff.
+     * Issue #243: one statement however many boards and intervals change.
      */
     public int setIntervals(Map<Long, Integer> intervals, Instant now) {
-        Map<Integer, List<Long>> byInterval = new TreeMap<>();
-        intervals.forEach((id, interval) -> byInterval.computeIfAbsent(interval, i -> new ArrayList<>()).add(id));
-        int changed = 0;
-        for (Map.Entry<Integer, List<Long>> group : byInterval.entrySet()) {
-            changed += jdbc.sql("""
-                            update boards set check_interval_s = :interval,
-                                next_check_at = case
-                                    when :interval < check_interval_s and consecutive_failures = 0
-                                    then least(next_check_at,
-                                               coalesce(last_checked_at, :now) + make_interval(secs => :interval))
-                                    else next_check_at end
-                            where id in (:ids) and check_interval_s <> :interval
-                            """)
-                    .param("interval", group.getKey())
-                    .param("now", Sql.ts(now))
-                    .param("ids", group.getValue())
-                    .update();
+        if (intervals.isEmpty()) {
+            return 0;
         }
-        return changed;
+        List<Map.Entry<Long, Integer>> entries = List.copyOf(intervals.entrySet());
+        return jdbc.sql("""
+                        update boards b set check_interval_s = v.interval,
+                            next_check_at = case
+                                when v.interval < b.check_interval_s and b.consecutive_failures = 0
+                                then least(b.next_check_at,
+                                           coalesce(b.last_checked_at, :now) + make_interval(secs => v.interval))
+                                else b.next_check_at end
+                        from unnest(cast(:ids as bigint[]), cast(:intervals as int[])) as v(id, interval)
+                        where b.id = v.id and b.check_interval_s <> v.interval
+                        """)
+                .param("now", Sql.ts(now))
+                .param("ids", entries.stream().mapToLong(Map.Entry::getKey).toArray())
+                .param("intervals", entries.stream().mapToInt(Map.Entry::getValue).toArray())
+                .update();
     }
 
     public List<Board> findDisabled() {
