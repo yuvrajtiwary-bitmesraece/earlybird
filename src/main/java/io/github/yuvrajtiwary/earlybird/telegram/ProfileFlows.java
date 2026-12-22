@@ -172,10 +172,22 @@ class ProfileFlows {
             case "p" -> prefsTapped(user, value, chatId, messageId);
             case "px" -> experienceChosen(user, value, chatId, messageId);
             case "pi" -> internshipsChosen(user, "y".equals(value), chatId, messageId);
-            case "s" -> profileChange(user, chatId, messageId, p -> profiles.setMinScore(user.id(), Integer.parseInt(value)));
-            case "c" -> profileChange(user, chatId, messageId, p -> profiles.setDailyCap(user.id(), Integer.parseInt(value)));
+            case "s" -> offered(value, Keyboards.MIN_SCORES)
+                    .map(score -> profileChange(user, chatId, messageId, p -> profiles.setMinScore(user.id(), score)))
+                    .orElse(STALE);
+            case "c" -> offered(value, Keyboards.DAILY_CAPS)
+                    .map(cap -> profileChange(user, chatId, messageId, p -> profiles.setDailyCap(user.id(), cap)))
+                    .orElse(STALE);
             default -> STALE;
         };
+    }
+
+    /**
+     * The tapped number, if the keyboard offers it. Callback data comes from the client and can be forged: "s:abc"
+     * would throw, "c:500" break a database check, and "s:0" or "c:0" be saved. Anything else is treated as stale.
+     */
+    private static Optional<Integer> offered(String value, List<Integer> choices) {
+        return choices.stream().filter(choice -> choice.toString().equals(value)).findFirst();
     }
 
     /** "Set up my alerts" on the welcome message: the current step takes its place. */

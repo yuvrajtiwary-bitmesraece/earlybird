@@ -5,9 +5,7 @@ import io.github.yuvrajtiwary.earlybird.common.RateLimiter.Bandwidth;
 import io.github.yuvrajtiwary.earlybird.common.redis.RedisGuard;
 import io.github.yuvrajtiwary.earlybird.enrich.GeminiBudget;
 import io.github.yuvrajtiwary.earlybird.events.KafkaMonitor;
-import io.github.yuvrajtiwary.earlybird.ops.DistributedLock;
 import io.github.yuvrajtiwary.earlybird.ops.InternalJobs;
-import io.github.yuvrajtiwary.earlybird.ops.LeaseKeeper;
 import io.github.yuvrajtiwary.earlybird.persistence.OpsStatsRepository;
 import io.github.yuvrajtiwary.earlybird.persistence.TickRepository;
 import io.github.yuvrajtiwary.earlybird.poller.TickService;
@@ -36,13 +34,13 @@ class AdminCommands {
     private final ObjectProvider<KafkaMonitor> kafka;
     private final ObjectProvider<RedisGuard> redis;
     private final ObjectProvider<MeterRegistry> metrics;
-    private final DistributedLock lock;
+    private final InternalJobs jobs;
     private final RateLimiter rateLimiter;
     private final Clock clock;
 
     AdminCommands(TelegramApi api, OpsStatsRepository stats, ObjectProvider<GeminiBudget> budget,
             ObjectProvider<TickService> ticks, ObjectProvider<KafkaMonitor> kafka, ObjectProvider<RedisGuard> redis,
-            ObjectProvider<MeterRegistry> metrics, DistributedLock lock, RateLimiter rateLimiter, Clock clock) {
+            ObjectProvider<MeterRegistry> metrics, InternalJobs jobs, RateLimiter rateLimiter, Clock clock) {
         this.api = api;
         this.stats = stats;
         this.budget = budget;
@@ -50,7 +48,7 @@ class AdminCommands {
         this.kafka = kafka;
         this.redis = redis;
         this.metrics = metrics;
-        this.lock = lock;
+        this.jobs = jobs;
         this.rateLimiter = rateLimiter;
         this.clock = clock;
     }
@@ -117,7 +115,11 @@ class AdminCommands {
         return minutes + " min";
     }
 
-    /** /admin_tick: run a tick now (handy in demos). At most once a minute, and never alongside another tick. */
+    /**
+     * /admin_tick: run a tick now (handy in demos). At most once a minute, and never alongside another tick. The lock
+     * comes from {@link InternalJobs#claim}, as for QStash's ticks: none once shutdown begins, given back at shutdown,
+     * and its short lease renewed while the tick runs (issue #228).
+     */
     void tick(long chatId) {
         TickService tickService = ticks.getIfAvailable();
         if (tickService == null) {
@@ -128,21 +130,19 @@ class AdminCommands {
             api.sendMessage(chatId, "At most one manual tick a minute.", null);
             return;
         }
-        var handle = lock.tryAcquire(InternalJobs.Job.TICK.lockName(), InternalJobs.Job.TICK.lease());
-        if (handle.isEmpty()) {
-            api.sendMessage(chatId, "A tick is already running.", null);
+        var claim = jobs.claim(InternalJobs.Job.TICK);
+        if (claim.isEmpty()) {
+            api.sendMessage(chatId, "A tick is already running, or the app is shutting down.", null);
             return;
         }
         try {
             api.sendMessage(chatId, "⏱ Tick started…", null);
         } catch (RuntimeException e) {
-            handle.get().close(); // issue #207: the tick won't run, so it mustn't keep the lock for its lease
+            claim.get().close(); // issue #207: the tick won't run, so it mustn't keep the lock for its lease
             throw e;
         }
         Thread.ofVirtual().name("admin-tick").start(() -> {
-            // Issue #228: the tick's lease is short and renewed while it runs, as for QStash's ticks.
-            try (var held = handle.get();
-                    var lease = LeaseKeeper.keep("tick", held, InternalJobs.Job.TICK.lease())) {
+            try (var held = claim.get()) {
                 TickService.TickSummary s = tickService.runTick();
                 api.sendMessage(chatId, "✅ Tick #" + s.tickId() + ": " + s.boardsChecked() + " boards ("
                         + s.boardsUnchanged() + " unchanged, " + s.boardsFailed() + " failed), " + s.newPostings()

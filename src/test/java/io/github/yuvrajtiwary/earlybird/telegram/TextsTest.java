@@ -66,8 +66,8 @@ class TextsTest {
 
     @Test
     void statsWithAndWithoutAlerts() {
-        assertThat(Texts.stats(new UserStats(0, 0, 0, 0, 0, 0, null))).contains("No alerts yet");
-        assertThat(Texts.stats(new UserStats(12, 9, 3, 11, 8, 2, "Kafka")))
+        assertThat(Texts.stats(new UserStats(0, 0, 0, 0, 0, null))).contains("No alerts yet");
+        assertThat(Texts.stats(new UserStats(12, 9, 3, 8, 2, "Kafka")))
                 .contains("12 alerts: 9 instant, 3 in digests", "8 of 10 rated relevant", "Most-missed skill: Kafka");
     }
 
@@ -195,7 +195,7 @@ class TextsTest {
                 Texts.minScorePrompt(), Texts.dailyCapPrompt(), Texts.uploadPrompt(), Texts.resumeRead(facts, 0),
                 Texts.resumeRead(new ResumeFacts(List.of(), null, null, List.of()), 0), Texts.sameResume(profile(List.of("Go"))),
                 Texts.sameResume(profile(List.of())), Texts.uploadCancelled(), Texts.skills(List.of()), Texts.skills(List.of("<x>")),
-                Texts.stats(new UserStats(0, 0, 0, 0, 0, 0, null)), Texts.stats(new UserStats(1, 1, 0, 1, 1, 0, "K<8s>")),
+                Texts.stats(new UserStats(0, 0, 0, 0, 0, null)), Texts.stats(new UserStats(1, 1, 0, 1, 0, "K<8s>")),
                 Texts.help(), Texts.confirmDelete(), Texts.deleted(), Texts.keptEverything(), Texts.needStart(),
                 Texts.finishSetupFirst(), Texts.paused(), Texts.unpaused(), Texts.unknownCommand(), Texts.notACommand(),
                 Texts.sendPdfFirst(), Texts.slowDown(), Texts.newUsersFull(), Texts.resumeBusy(), Texts.resumeFailed(), Texts.jobs(List.of(), NOW),

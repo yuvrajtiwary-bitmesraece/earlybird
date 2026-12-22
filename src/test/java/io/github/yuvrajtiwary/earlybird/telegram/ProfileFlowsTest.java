@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -165,5 +166,50 @@ class ProfileFlowsTest {
         verify(profiles).saveAnswers(eq(5L), eq(List.of(RoleCategory.BACKEND)), any(), eq(1.5), eq(false));
         verify(profiles).saveAnswers(eq(5L), eq(List.of(RoleCategory.BACKEND)), any(), eq(0.0), eq(true));
         verify(recentMatches, times(2)).sendTo(5);
+    }
+
+    /**
+     * Callback data comes from the client, so it can be forged or come from an old keyboard. Only the scores and caps
+     * the keyboards offer are saved; anything else is answered as stale, with nothing thrown or saved.
+     */
+    @Test
+    void scoresAndCapsTheKeyboardsDoNotOfferAreAnsweredAsStale() {
+        User active = onboarded(User.Status.ACTIVE, User.Status.ACTIVE);
+        when(sessions.load(5)).thenReturn(Session.idle());
+
+        for (String data : List.of("s:abc", "s:", "s:0", "s:500", "s:-55", "s:055", "s:+55", "s:65",
+                "c:abc", "c:", "c:0", "c:500", "c:-3", "c:010", "c:7")) {
+            assertThat(flows.onCallback(active, tap(data))).as(data).isEqualTo(ProfileFlows.STALE);
+        }
+
+        verify(profiles, never()).setMinScore(anyLong(), anyInt());
+        verify(profiles, never()).setDailyCap(anyLong(), anyInt());
+        verify(api, never()).editMessageText(anyLong(), anyLong(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void everyScoreAndCapTheKeyboardsOfferIsSaved() {
+        User active = onboarded(User.Status.ACTIVE, User.Status.ACTIVE);
+        when(sessions.load(5)).thenReturn(Session.idle());
+        when(profiles.setMinScore(eq(5L), anyInt())).thenReturn(profile);
+        when(profiles.setDailyCap(eq(5L), anyInt())).thenReturn(profile);
+
+        for (var keyboard : List.of(Keyboards.minScore(55), Keyboards.dailyCap(10))) {
+            for (var row : keyboard.inlineKeyboard()) {
+                for (var button : row) {
+                    if (!button.callbackData().equals("p:back")) {
+                        assertThat(flows.onCallback(active, tap(button.callbackData()))).as(button.callbackData())
+                                .isEqualTo("Saved.");
+                    }
+                }
+            }
+        }
+
+        for (int score : Keyboards.MIN_SCORES) {
+            verify(profiles).setMinScore(5, score);
+        }
+        for (int cap : Keyboards.DAILY_CAPS) {
+            verify(profiles).setDailyCap(5, cap);
+        }
     }
 }

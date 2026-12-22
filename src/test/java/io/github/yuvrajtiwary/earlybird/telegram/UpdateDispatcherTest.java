@@ -1,6 +1,7 @@
 package io.github.yuvrajtiwary.earlybird.telegram;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
@@ -10,9 +11,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.yuvrajtiwary.earlybird.persistence.TelegramUpdateRepository;
+import io.github.yuvrajtiwary.earlybird.support.LogCapture;
 import io.github.yuvrajtiwary.earlybird.telegram.api.Message;
 import io.github.yuvrajtiwary.earlybird.telegram.api.TgUser;
 import io.github.yuvrajtiwary.earlybird.telegram.api.Update;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -20,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 
 class UpdateDispatcherTest {
 
@@ -166,6 +171,27 @@ class UpdateDispatcherTest {
 
         assertThat(nextHandled.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
         verify(bot).handle(next);
+    }
+
+    /**
+     * A failure is logged by update id and exception class only: the Telegram user id is also the user's private chat
+     * id, and a database error's message names the values it choked on.
+     */
+    @Test
+    void aFailureIsLoggedWithoutTheUserIdOrTheExceptionMessage() {
+        long telegramUserId = 987_654_321L;
+        doAnswer(invocation -> {
+            throw new DuplicateKeyException("duplicate key value violates unique constraint \"users_telegram_user_id_key\""
+                    + " Detail: Key (telegram_user_id)=(" + telegramUserId + ") already exists.");
+        }).when(bot).handle(any(Update.class));
+
+        try (LogCapture logs = LogCapture.of(UpdateDispatcher.class)) {
+            assertThat(dispatcher.dispatch(update(41, telegramUserId))).isTrue();
+
+            await().atMost(Duration.ofSeconds(TIMEOUT_SECONDS)).until(() -> !logs.lines().isEmpty());
+            assertThat(logs.lines()).containsExactly(
+                    "Update 41 failed: org.springframework.dao.DuplicateKeyException");
+        }
     }
 
     private static Update update(long updateId, long userId) {

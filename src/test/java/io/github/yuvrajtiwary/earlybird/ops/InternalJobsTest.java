@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import io.github.yuvrajtiwary.earlybird.alerts.DigestService;
 import io.github.yuvrajtiwary.earlybird.poller.TickService;
+import io.github.yuvrajtiwary.earlybird.support.LogCapture;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
@@ -244,6 +245,64 @@ class InternalJobsTest {
 
         assertThat(renewed).isPositive();
         assertThat(lock.renewals).hasValue(renewed);
+        assertThat(lock.releases).hasValue(1);
+    }
+
+    /** /admin_tick's claim follows the same rule as QStash's ticks: none on an instance that's shutting down. */
+    @Test
+    void noClaimIsGivenOnceShutdownBegins() {
+        FakeLock lock = new FakeLock();
+        InternalJobs jobs = new InternalJobs(lock, provider(null), provider(null), provider(null));
+
+        jobs.onClose();
+
+        assertThat(jobs.claim(InternalJobs.Job.TICK)).isEmpty();
+        assertThat(lock.owners).isEmpty();
+    }
+
+    /**
+     * A manual tick still running when shutdown begins gives its lock back, so the next instance needn't wait out the
+     * lease; the tick ending later doesn't release again, as the lock may be someone else's by then.
+     */
+    @Test
+    void aClaimHeldWhenShutdownBeginsIsGivenBackOnce() {
+        FakeLock lock = new FakeLock();
+        InternalJobs jobs = new InternalJobs(lock, provider(null), provider(null), provider(null));
+        InternalJobs.Claim claim = jobs.claim(InternalJobs.Job.TICK).orElseThrow();
+        assertThat(jobs.claim(InternalJobs.Job.TICK)).as("while it's held").isEmpty();
+
+        jobs.onClose();
+
+        assertThat(lock.owners).doesNotContainKey("tick");
+        assertThat(lock.releases).hasValue(1);
+        claim.close();
+        assertThat(lock.releases).hasValue(1);
+    }
+
+    @Test
+    void aClaimRenewsItsLeaseUntilClosedThenGivesTheLockBack() throws Exception {
+        FakeLock lock = new FakeLock();
+        InternalJobs jobs = new InternalJobs(lock, provider(null), provider(null), provider(null),
+                Duration.ofMillis(10));
+
+        InternalJobs.Claim claim = jobs.claim(InternalJobs.Job.TICK).orElseThrow();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (lock.renewals.get() < 2 && System.nanoTime() < until) {
+            Thread.sleep(5);
+        }
+        assertThat(lock.renewals.get()).as("renewed while held").isGreaterThanOrEqualTo(2);
+
+        claim.close();
+        int renewed = lock.renewals.get();
+        Thread.sleep(100);
+        assertThat(lock.renewals).as("not renewed once closed").hasValue(renewed);
+        assertThat(lock.owners).doesNotContainKey("tick");
+        assertThat(lock.releases).hasValue(1);
+
+        try (LogCapture logs = LogCapture.of(InternalJobs.class)) {
+            jobs.onClose();
+            assertThat(logs.lines()).as("shutdown finds nothing left to release").isEmpty();
+        }
         assertThat(lock.releases).hasValue(1);
     }
 
