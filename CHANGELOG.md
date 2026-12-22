@@ -99,7 +99,9 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
 - Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
   each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
   off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an
-  unchanged list does ([#233](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/233)).
+  unchanged list does. `POLLER_MAX_INTERVAL_MINUTES` (default 45) sets the longest a board waits between checks:
+  at 45 minutes ~1,200 boards cost at least ~1,600 checks an hour, so a lower `POLLER_CHECKS_PER_HOUR` only takes
+  effect with a longer wait ([#233](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/233)).
 - EarlyBird sends far less over the network, so it stays inside Render's free 5 GB a month. It had used 4.47 GB by
   22 December and would have been suspended around the 25th. It still checks every company as often and keeps
   every job. What changed: a list that hasn't changed since the last check only updates the board's times, instead

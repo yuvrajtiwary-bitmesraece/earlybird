@@ -108,6 +108,20 @@ class CheckPlannerTest {
                 org.assertj.core.data.Offset.offset(0.01)); // over budget: the planner logs a warning
     }
 
+    /** Issue #233: a longer wait lets a budget below the 45-minute floor take effect, as for December's bandwidth. */
+    @Test
+    void aLongerMaximumWaitLetsALowBudgetHold() {
+        add(ASHBY, 1200, false);
+
+        CheckPlanner.Plan floored = CheckPlanner.plan(boards, 1000);
+        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 1000, 120 * 60);
+
+        assertThat(floored.checksPerHour()).isCloseTo(1600, org.assertj.core.data.Offset.offset(0.01));
+        assertThat(plan.checksPerHour()).isLessThanOrEqualTo(1000.01).isGreaterThan(900);
+        assertThat(plan.intervals().values()).allSatisfy(i -> assertThat(i).isLessThanOrEqualTo(120 * 60));
+        assertWholeTicks(plan);
+    }
+
     @Test
     void hotBoardsSlowDownRatherThanTakeMoreThanTheirShareOfTheBudget() {
         add(LEVER, 150, true);  // 3,000 an hour at 3 minutes; their share is 60% = 1,800

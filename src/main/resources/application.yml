@@ -135,6 +135,9 @@ earlybird:
     # than Render's 5 GB/month outbound allowance. Quiet boards are checked less often, within the hourly budget.
     adaptive: ${ADAPTIVE_SCHEDULING:true}
     checks-per-hour: ${POLLER_CHECKS_PER_HOUR:3000}
+    # The longest a board waits between checks (issue #233). ~1,200 boards at 45 minutes are ~1,600 checks an hour, so
+    # a budget below that needs a longer wait here too.
+    max-interval-minutes: ${POLLER_MAX_INTERVAL_MINUTES:45}
   alerts:
     default-min-score: ${ALERT_DEFAULT_MIN_SCORE:55}
     default-daily-cap: ${ALERT_DEFAULT_DAILY_CAP:10}

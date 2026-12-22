@@ -140,16 +140,21 @@ public record EarlyBirdProperties(
      *                      of Render's 5 GB/month outbound allowance, so 3,000/h is ~2.9 GB/month
      * @param firstChecksPerTick how many never-checked boards one tick may take on (issue #28): a first check
      *                      downloads every job, so hundreds of newly discovered boards are spread over ticks
+     * @param maxIntervalMinutes the longest a board waits between checks, whatever the budget (issue #233). At the
+     *                      default 45 minutes, ~1,200 boards cost at least ~1,600 checks an hour, so a lower
+     *                      {@code checksPerHour} only takes effect with a longer wait here
      */
     public record Scheduler(
             SchedulerMode mode, String qstashCurrentSigningKey, String qstashNextSigningKey, boolean adaptive,
-            @DefaultValue("3000") int checksPerHour, @DefaultValue("20") int firstChecksPerTick) {
+            @DefaultValue("3000") int checksPerHour, @DefaultValue("20") int firstChecksPerTick,
+            @DefaultValue("45") int maxIntervalMinutes) {
 
         @Override
         public String toString() {
             return "Scheduler[mode=" + mode + ", qstashCurrentSigningKey=" + mask(qstashCurrentSigningKey)
                     + ", qstashNextSigningKey=" + mask(qstashNextSigningKey) + ", adaptive=" + adaptive
-                    + ", checksPerHour=" + checksPerHour + ", firstChecksPerTick=" + firstChecksPerTick + "]";
+                    + ", checksPerHour=" + checksPerHour + ", firstChecksPerTick=" + firstChecksPerTick
+                    + ", maxIntervalMinutes=" + maxIntervalMinutes + "]";
         }
     }
 
@@ -320,6 +325,9 @@ public record EarlyBirdProperties(
         }
         if (scheduler.checksPerHour() < 60 || scheduler.checksPerHour() > 100_000) {
             p.add("POLLER_CHECKS_PER_HOUR must be between 60 and 100000");
+        }
+        if (scheduler.maxIntervalMinutes() < 45 || scheduler.maxIntervalMinutes() > 720) {
+            p.add("POLLER_MAX_INTERVAL_MINUTES must be between 45 and 720");
         }
         if (scheduler.firstChecksPerTick() < 1) {
             p.add("earlybird.scheduler.first-checks-per-tick must be at least 1");
