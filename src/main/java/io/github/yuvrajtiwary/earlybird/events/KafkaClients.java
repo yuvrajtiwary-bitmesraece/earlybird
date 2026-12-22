@@ -79,13 +79,14 @@ final class KafkaClients {
         c.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
         c.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, 20);
         c.put(ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG, false);
-        // An idle consumer's fetch waits up to 50 s at the broker (default 0.5 s), but returns as soon as an event
-        // arrives, so latency doesn't change while idle traffic, and CPU on 0.1 CPU, drop a hundredfold. Issue #222:
-        // at 5 s the four consumers' idle fetches were about 1 MB/h of Render's 5 GB a month; issue #243 measured
-        // ~614 requests an hour per consumer at 20 s (one fetch per broker, heartbeats every 15 s). The request
-        // timeout stays above the wait, so an idle fetch never times out.
-        c.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 50_000);
-        c.put(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, 65_000);
+        // An idle consumer's fetch waits up to 2 minutes at the broker (default 0.5 s), but returns as soon as an
+        // event arrives, so latency doesn't change while idle traffic, and CPU on 0.1 CPU, drop a hundredfold. Issue
+        // #222: at 5 s the four consumers' idle fetches were about 1 MB/h of Render's 5 GB a month; issue #243
+        // measured ~614 requests an hour per consumer at 20 s (one fetch per broker, heartbeats every 15 s), and
+        // issue #245 ~210 at 50 s, two thirds of them fetches. The request timeout stays above the wait, so an idle
+        // fetch never times out.
+        c.put(ConsumerConfig.FETCH_MAX_WAIT_MS_CONFIG, 120_000);
+        c.put(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG, 135_000);
         // Issue #243: one instance runs every consumer, so a lost member only matters during a deploy, when the old
         // instance normally leaves the group as it stops. A heartbeat a minute (a third of the session timeout) is
         // a quarter of the traffic of one every 15 s; an instance killed without leaving holds its partitions for
