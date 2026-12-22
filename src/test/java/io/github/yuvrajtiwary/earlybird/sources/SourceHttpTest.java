@@ -20,11 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import io.github.yuvrajtiwary.earlybird.sources.SourceException.Kind;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.core.exc.JacksonIOException;
@@ -42,6 +44,52 @@ class SourceHttpTest {
 
     private static String asString(InputStream body) throws java.io.IOException {
         return new String(body.readAllBytes(), StandardCharsets.UTF_8);
+    }
+
+    private static double calls(SimpleMeterRegistry meters, String platform, String outcome) {
+        var counter = meters.find("earlybird.source.calls").tag("platform", platform).tag("outcome", outcome).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    @Test
+    void countsEveryAttemptByPlatformAndOutcome() {
+        var meters = new SimpleMeterRegistry();
+        var counted = new SourceHttp(TestHttp.USER_AGENT, Duration.ofSeconds(2), Duration.ofMillis(800),
+                List.of(Duration.ZERO, Duration.ZERO), meters);
+        wm.stubFor(get(urlEqualTo("/c/ok")).willReturn(okJson("{}").withHeader("ETag", "\"v1\"")));
+        wm.stubFor(get(urlEqualTo("/c/ok")).withHeader("If-None-Match", containing("v1"))
+                .willReturn(aResponse().withStatus(304)));
+        wm.stubFor(get(urlEqualTo("/c/down")).willReturn(serviceUnavailable()));
+        wm.stubFor(get(urlEqualTo("/c/limited")).willReturn(aResponse().withStatus(429)));
+
+        counted.get(uri("/c/ok"), null, SourceHttpTest::asString);
+        counted.get(uri("/c/ok"), "\"v1\"", SourceHttpTest::asString);
+        assertThatThrownBy(() -> counted.get(uri("/c/down"), null, SourceHttpTest::asString));
+        assertThatThrownBy(() -> counted.get(uri("/c/limited"), null, SourceHttpTest::asString));
+        assertThatThrownBy(() -> counted.get(uri("/c/ok"), null, body -> {
+            throw new IllegalStateException("a reader bug");
+        }));
+        counted.withCookies().get(uri("/c/ok"), null, SourceHttpTest::asString);
+
+        assertThat(calls(meters, "localhost", "ok")).isEqualTo(2); // the cookie client counts in the same registry
+        assertThat(calls(meters, "localhost", "not_modified")).isEqualTo(1);
+        assertThat(calls(meters, "localhost", "server_error")).isEqualTo(3); // the first try and both retries
+        assertThat(calls(meters, "localhost", "rate_limited")).isEqualTo(1);
+        assertThat(calls(meters, "localhost", "error")).isEqualTo(1);
+        assertThat(meters.get("earlybird.source.body.bytes").tag("platform", "localhost").counter().count())
+                .isEqualTo(4); // "{}" twice; the reader that threw read nothing
+    }
+
+    @Test
+    void aPlatformIsTheHostsLastTwoLabels() {
+        assertThat(SourceHttp.platformOf("acme.wd5.myworkdayjobs.com")).isEqualTo("myworkdayjobs.com");
+        assertThat(SourceHttp.platformOf("Boards-API.Greenhouse.io")).isEqualTo("greenhouse.io");
+        assertThat(SourceHttp.platformOf("api.lever.co")).isEqualTo("lever.co");
+        assertThat(SourceHttp.platformOf("keka.com")).isEqualTo("keka.com");
+        assertThat(SourceHttp.platformOf("localhost")).isEqualTo("localhost");
+        assertThat(SourceHttp.platformOf("127.0.0.1")).isEqualTo("127.0.0.1");
+        assertThat(SourceHttp.platformOf("[::1]")).isEqualTo("[::1]");
+        assertThat(SourceHttp.platformOf(null)).isEqualTo("unknown");
     }
 
     @Test

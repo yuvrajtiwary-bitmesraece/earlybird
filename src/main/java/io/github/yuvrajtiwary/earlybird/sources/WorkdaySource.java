@@ -186,7 +186,13 @@ public final class WorkdaySource implements JobSource {
         Map<String, List<String>> india = resumed != null ? resumed.india() : full ? null : indiaFilters.get(token);
         if (india == null) {
             india = indiaFilter(page(list, Map.of(), 0).path("facets"));
-            indiaFilters.put(token, india);
+            // A site with no India jobs is asked again at each check, never answered from memory: replaying one odd
+            // facets answer would pass the 3-times guard on a sudden empty list and close every job the board has.
+            if (india.isEmpty()) {
+                indiaFilters.remove(token);
+            } else {
+                indiaFilters.put(token, india);
+            }
         }
         String nextEtag = full ? FULL_LIST_MARK + day : etag;
         if (india.isEmpty()) {

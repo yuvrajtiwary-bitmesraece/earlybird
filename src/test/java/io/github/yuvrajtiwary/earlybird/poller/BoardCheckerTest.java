@@ -321,6 +321,19 @@ class BoardCheckerTest {
         verify(boards).recordAnswered(List.of(BoardRepository.Answered.listed(8, NOW, 2, DAY)));
     }
 
+    /** A board with no openings, listed empty again, writes only its times too. */
+    @Test
+    void anUnchangedEmptyListWritesOnlyTheBoardsTimes() {
+        listsAreStoredAndSettled(list(true), list(true));
+
+        assertThat(checker.check(watched(NOW.minusSeconds(720))).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+        BoardCheckResult again = checker.check(watched(NOW));
+
+        assertThat(again.outcome()).isEqualTo(BoardCheckResult.Outcome.UNCHANGED);
+        verify(transaction, times(1)).execute(any());
+        verify(boards).recordAnswered(List.of(BoardRepository.Answered.listed(8, NOW, 0, DAY)));
+    }
+
     @Test
     void aChangedListIsComparedInFull() {
         listsAreStoredAndSettled(list(true, "R1", "R2"), list(true, "R1", "R3"));

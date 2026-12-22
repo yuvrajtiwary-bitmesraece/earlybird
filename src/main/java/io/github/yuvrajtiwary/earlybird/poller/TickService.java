@@ -14,6 +14,9 @@ import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
@@ -174,51 +177,74 @@ public class TickService {
     static final Set<Source> ONE_AT_A_TIME = EnumSet.of(Source.WORKDAY);
 
     /**
-     * Checks the boards, {@value #MAX_CONCURRENT_BOARDS} at a time, and those of {@link #ONE_AT_A_TIME} sources one
-     * at a time each. A board whose turn comes after {@code deadlineNanos} isn't checked: it's deferred, still due,
-     * for the next tick.
+     * The order a one-at-a-time source's boards take their turns in: those without a good check for longest first,
+     * boards never checked before all. A deferral after a 429 moves a board's next check, so the order of
+     * {@code next_check_at} alone loses how long it has waited; a lane that ran out of time used to leave whichever
+     * boards lost the race, and Workday's stalest boards went hours without a check (2026-12-22: p90 almost 5 hours).
+     */
+    static final Comparator<Board> STALEST_FIRST = Comparator
+            .comparing(Board::lastSuccessAt, Comparator.nullsFirst(Comparator.<Instant>naturalOrder()))
+            .thenComparingLong(Board::id);
+
+    /**
+     * Checks the boards, {@value #MAX_CONCURRENT_BOARDS} at a time. Each {@link #ONE_AT_A_TIME} source's boards go one
+     * after another in a lane of their own, {@link #STALEST_FIRST}. A board whose turn comes after {@code
+     * deadlineNanos} isn't checked: it's deferred, still due, for the next tick. Results come in {@code enabled}'s
+     * order.
      */
     static List<BoardCheckResult> checkWithin(List<Board> enabled, Function<Board, BoardCheckResult> check,
             LongSupplier nanoTime, long deadlineNanos) {
         Semaphore slots = new Semaphore(MAX_CONCURRENT_BOARDS);
-        Map<Source, Semaphore> lanes = new EnumMap<>(Source.class);
-        ONE_AT_A_TIME.forEach(source -> lanes.put(source, new Semaphore(1)));
+        BoardCheckResult[] results = new BoardCheckResult[enabled.size()];
+        Map<Source, List<Integer>> lanes = new EnumMap<>(Source.class);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<BoardCheckResult>> futures = enabled.stream()
-                    .map(board -> executor.submit(() -> {
-                        // The lane first, so a board waiting for its source's turn holds no slot meanwhile.
-                        Semaphore lane = lanes.get(board.source());
-                        if (lane != null) {
-                            lane.acquire();
-                        }
-                        try {
-                            slots.acquire();
-                            try {
-                                if (nanoTime.getAsLong() - deadlineNanos > 0) {
-                                    return BoardCheckResult.deferred(board, "the tick ran out of time");
-                                }
-                                return check.apply(board);
-                            } catch (RuntimeException e) {
-                                log.error("Board {} ({} {}) crashed the check", board.id(), board.source(),
-                                        board.token(), e);
-                                return BoardCheckResult.failed(board, e.toString());
-                            } finally {
-                                slots.release();
-                            }
-                        } finally {
-                            if (lane != null) {
-                                lane.release();
-                            }
-                        }
-                    }))
-                    .toList();
-            return futures.stream().map(TickService::join).toList();
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < enabled.size(); i++) {
+                Board board = enabled.get(i);
+                if (ONE_AT_A_TIME.contains(board.source())) {
+                    lanes.computeIfAbsent(board.source(), s -> new ArrayList<>()).add(i);
+                    continue;
+                }
+                int at = i;
+                futures.add(executor.submit(() -> {
+                    results[at] = checkOne(board, check, slots, nanoTime, deadlineNanos);
+                    return null;
+                }));
+            }
+            for (List<Integer> lane : lanes.values()) {
+                lane.sort(Comparator.comparing(enabled::get, STALEST_FIRST));
+                // A lane takes a slot only while one of its boards is being checked, never while it waits its turn.
+                futures.add(executor.submit(() -> {
+                    for (int at : lane) {
+                        results[at] = checkOne(enabled.get(at), check, slots, nanoTime, deadlineNanos);
+                    }
+                    return null;
+                }));
+            }
+            futures.forEach(TickService::join);
+        }
+        return Arrays.asList(results);
+    }
+
+    private static BoardCheckResult checkOne(Board board, Function<Board, BoardCheckResult> check, Semaphore slots,
+            LongSupplier nanoTime, long deadlineNanos) throws InterruptedException {
+        slots.acquire();
+        try {
+            if (nanoTime.getAsLong() - deadlineNanos > 0) {
+                return BoardCheckResult.deferred(board, "the tick ran out of time");
+            }
+            return check.apply(board);
+        } catch (RuntimeException e) {
+            log.error("Board {} ({} {}) crashed the check", board.id(), board.source(), board.token(), e);
+            return BoardCheckResult.failed(board, e.toString());
+        } finally {
+            slots.release();
         }
     }
 
-    private static BoardCheckResult join(Future<BoardCheckResult> future) {
+    private static void join(Future<?> future) {
         try {
-            return future.get();
+            future.get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("tick interrupted", e);

@@ -77,18 +77,25 @@ public class CheckPlanner {
     private final BoardRepository boards;
     private final boolean adaptive;
     private final int budget;
+    private final int maxIntervalS;
     private final AtomicLong planned = new AtomicLong();
     private volatile String lastSummary = "";
 
     @Autowired // the other constructor is for unit tests
     public CheckPlanner(BoardRepository boards, EarlyBirdProperties props, MeterRegistry meters) {
-        this(boards, props.scheduler().adaptive(), props.scheduler().checksPerHour(), meters);
+        this(boards, props.scheduler().adaptive(), props.scheduler().checksPerHour(),
+                props.scheduler().maxIntervalMinutes() * 60, meters);
     }
 
     CheckPlanner(BoardRepository boards, boolean adaptive, int checksPerHour, MeterRegistry meters) {
+        this(boards, adaptive, checksPerHour, MAX_INTERVAL_S, meters);
+    }
+
+    CheckPlanner(BoardRepository boards, boolean adaptive, int checksPerHour, int maxIntervalS, MeterRegistry meters) {
         this.boards = boards;
         this.adaptive = adaptive;
         this.budget = checksPerHour;
+        this.maxIntervalS = maxIntervalS;
         meters.gauge("earlybird.poller.planned.checks.per.hour", planned);
     }
 
@@ -116,7 +123,7 @@ public class CheckPlanner {
     /** Works out every enabled board's interval and stores the ones that changed. */
     public Plan rebalance(Instant now) {
         List<Heat> heat = boards.heat(now.minus(HOT_WINDOW), now.minus(FRESHER_WINDOW), HOT_LOCATION);
-        Plan plan = adaptive ? plan(heat, budget) : fixed(heat);
+        Plan plan = adaptive ? plan(heat, budget, maxIntervalS) : fixed(heat);
         Map<Long, Integer> changed = new LinkedHashMap<>();
         for (Heat board : heat) {
             int interval = plan.intervals().get(board.id());
@@ -134,7 +141,7 @@ public class CheckPlanner {
                     adaptive ? "" : ", adaptive scheduling off", updated);
             if (adaptive && plan.checksPerHour() > budget) {
                 log.warn("{} boards don't fit {} checks/hour even at {} min; raise POLLER_CHECKS_PER_HOUR or remove "
-                        + "boards", heat.size(), budget, MAX_INTERVAL_S / 60);
+                        + "boards", heat.size(), budget, maxIntervalS / 60);
             }
             lastSummary = summary;
         }
@@ -147,8 +154,16 @@ public class CheckPlanner {
         return board.fresher() ? Tier.FRESHER : board.hot() ? Tier.HOT : Tier.QUIET;
     }
 
-    /** The budgeted plan: pure, so the arithmetic is unit-tested on its own. */
     static Plan plan(List<Heat> boards, int budgetPerHour) {
+        return plan(boards, budgetPerHour, MAX_INTERVAL_S);
+    }
+
+    /**
+     * The budgeted plan: pure, so the arithmetic is unit-tested on its own. No board waits longer than
+     * {@code maxIntervalS} ({@value #MAX_INTERVAL_S} s unless POLLER_MAX_INTERVAL_MINUTES says otherwise), even when
+     * that overruns the budget.
+     */
+    static Plan plan(List<Heat> boards, int budgetPerHour, int maxIntervalS) {
         Map<Tier, Double> demand = new java.util.EnumMap<>(Tier.class);
         Map<Tier, Integer> count = new java.util.EnumMap<>(Tier.class);
         for (Heat b : boards) {
@@ -172,7 +187,7 @@ public class CheckPlanner {
         double checks = 0;
         for (Heat b : boards) {
             Tier tier = tier(b);
-            int interval = Math.min(MAX_INTERVAL_S, roundUpToTicks(base(tier, b.source()) * scale.get(tier)));
+            int interval = Math.min(maxIntervalS, roundUpToTicks(base(tier, b.source()) * scale.get(tier)));
             intervals.put(b.id(), interval);
             checks += 3600.0 / interval;
         }

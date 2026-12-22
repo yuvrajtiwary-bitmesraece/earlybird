@@ -114,7 +114,13 @@ public final class OracleSource implements JobSource {
         Long india = full ? null : indiaIds.get(token);
         if (india == null) {
             india = indiaId(page(base, site, 0, 0).path("items").path(0).path("locationsFacet"));
-            indiaIds.put(token, india);
+            // Not remembered when there's no India (as for Workday): one odd answer replayed three times would pass
+            // the guard on a sudden empty list and close every job.
+            if (india == 0) {
+                indiaIds.remove(token);
+            } else {
+                indiaIds.put(token, india);
+            }
         }
         if (india == 0) {
             return new FetchResult.Jobs(List.of(), nextEtag, true);

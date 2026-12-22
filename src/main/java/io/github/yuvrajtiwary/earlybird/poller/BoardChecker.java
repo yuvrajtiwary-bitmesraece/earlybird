@@ -343,8 +343,10 @@ public class BoardChecker {
         byte[] ids = fingerprint(currentIds);
 
         // Issue #222: the same list as last time, every job of it stored and open, none left out. Nothing to write
-        // but the board's times. Most checks of boards without ETags (Keka, Workday, Oracle...) are like this.
-        if (!baseline && unchanged(last, ids, listed.complete(), now) && !jobs.isEmpty()) {
+        // but the board's times. Most checks of boards without ETags (Keka, Workday, Oracle...) are like this. An empty
+        // list too: the last one applied was empty as well, so the board's job count is 0 and the guard on a sudden
+        // empty list can't apply, and jobs still counting misses keep it compared in full (settled).
+        if (!baseline && unchanged(last, ids, listed.complete(), now)) {
             batch.answered(BoardRepository.Answered.listed(board.id(), now, jobs.size(), listed.etag()));
             lastLists.put(board.id(), last.checkedAgain(now));
             return BoardCheckResult.unchanged(board, jobs.size());

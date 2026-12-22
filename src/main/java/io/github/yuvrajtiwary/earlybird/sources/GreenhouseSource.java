@@ -80,6 +80,8 @@ public final class GreenhouseSource implements JobSource {
             }
             // Issue #211: the content list is a separate response and can be older than the plain one. A job it
             // lacks gets its own detail call, at most DETAIL_CALLS_LIMIT of them, or it would never be described.
+            // The rest are left out, so they stay new and are described at the next check: stored without a
+            // description, they'd be known from then on, never tagged, and never alerted.
             List<SourceJob> described = new ArrayList<>(jobs.size());
             int detailCalls = 0;
             for (SourceJob job : jobs) {
@@ -88,8 +90,6 @@ public final class GreenhouseSource implements JobSource {
                     described.add(job.withDetails(full.description(), full.departments()));
                 } else if (detailCalls++ < DETAIL_CALLS_LIMIT) {
                     described.add(detail(token, job));
-                } else {
-                    described.add(job);
                 }
             }
             return described;

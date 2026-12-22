@@ -126,10 +126,16 @@ class OracleSourceTest {
                 {"items": [{"TotalJobsCount": 4, "requisitionList": [], "locationsFacet": [
                   {"Id": 300000000106001, "Name": "United States", "TotalCount": 4}]}]}""")));
 
-        var result = (FetchResult.Jobs) source(NOW).fetch("CX_1.abcd.fa.us2.oraclecloud.com", null, false);
+        var oracle = source(NOW);
+        var result = (FetchResult.Jobs) oracle.fetch("CX_1.abcd.fa.us2.oraclecloud.com", null, false);
+        var later = (FetchResult.Jobs) oracle.fetch("CX_1.abcd.fa.us2.oraclecloud.com", result.etag(), false);
 
         assertThat(result.jobs()).isEmpty();
         assertThat(result.complete()).isTrue();
+        assertThat(later.jobs()).isEmpty();
+        // Asked again, not answered from memory: only live answers count towards the guard on a sudden empty list.
+        wm.verify(2, getRequestedFor(urlPathEqualTo("/oracle/abcd.fa.us2.oraclecloud.com/hcmRestApi/resources/latest/"
+                + "recruitingCEJobRequisitions")));
     }
 
     @Test

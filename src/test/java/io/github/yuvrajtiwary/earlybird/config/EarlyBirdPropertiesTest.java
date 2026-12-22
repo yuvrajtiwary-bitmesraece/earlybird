@@ -143,7 +143,9 @@ class EarlyBirdPropertiesTest {
                 arguments("daily cap of zero", new String[] {"earlybird.alerts.default-daily-cap=0"},
                         "ALERT_DEFAULT_DAILY_CAP"),
                 arguments("check budget below one a minute", new String[] {"earlybird.scheduler.checks-per-hour=10"},
-                        "POLLER_CHECKS_PER_HOUR"));
+                        "POLLER_CHECKS_PER_HOUR"),
+                arguments("a longest wait under 45 minutes",
+                        new String[] {"earlybird.scheduler.max-interval-minutes=30"}, "POLLER_MAX_INTERVAL_MINUTES"));
     }
 
     @ParameterizedTest(name = "{0}")

@@ -96,6 +96,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#100](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/100)).
 
 ### Changed
+- Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
+  each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
+  off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an
+  unchanged list does. `POLLER_MAX_INTERVAL_MINUTES` (default 45) sets the longest a board waits between checks:
+  at 45 minutes ~1,200 boards cost at least ~1,600 checks an hour, so a lower `POLLER_CHECKS_PER_HOUR` only takes
+  effect with a longer wait ([#233](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/233)).
 - EarlyBird sends far less over the network, so it stays inside Render's free 5 GB a month. It had used 4.47 GB by
   22 December and would have been suspended around the 25th. It still checks every company as often and keeps
   every job. What changed: a list that hasn't changed since the last check only updates the board's times, instead
@@ -148,6 +154,14 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   ([#217](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/217)).
 
 ### Fixed
+- A Workday or Oracle site with no India jobs is asked again at every check instead of answered from memory. One
+  odd answer, replayed three times, passed the guard on a sudden empty list and could close every job a board had.
+  A site's first India job is now seen at the next check instead of up to a day later ([#233](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/233)).
+- Greenhouse jobs past the 5 detail calls a check makes are left for the next check instead of stored without a
+  description, where they were never tagged and never reached anyone ([#233](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/233)).
+- Workday's stalest boards are checked first. Workday checks one board at a time, and boards waited for their turn
+  in random order, so the stalest waited hours (p90 5 hours, worst 32) while others were checked every few minutes
+  ([#230](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/230)).
 - Oracle Recruiting Cloud jobs that go live dated days back (Oracle, Honeywell, Emerson, Nokia and others) are
   found within 6 hours instead of up to a day later. They sort below the newest page, so only a full India list
   finds them, and that list is now read every 6 hours instead of once a day
