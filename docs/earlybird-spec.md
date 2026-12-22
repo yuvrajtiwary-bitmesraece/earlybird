@@ -129,7 +129,7 @@ Envelope (JSON):
 ```
 
 Payloads:
-- `PostingDiscovered`: postingId, source, boardToken, company, externalId, title, url, locationRaw, departments[], sourcePublishedAt (nullable), firstSeenAt, contentHash, description (plain text, at most 3,000 characters).
+- `PostingDiscovered`: postingId, source, boardToken, company, externalId, title, url, locationRaw, departments[], sourcePublishedAt (nullable), firstSeenAt, contentHash, description (plain text, at most 3,000 characters). *Changed on 2026-12-22 (issue #251): the description is sent as null. The enricher, the topic's only consumer, reads it from the database and uses the event only as a doorbell; the text was ~1 KB of every event, ~40 KB an hour to Kafka that nothing read. The field stays so older events still parse.*
 - `PostingEnriched`: postingId and the tags from section 3.7.
 - `PostingClosed`: postingId, closedAt.
 - `AlertRequested`: alertId, userId, postingId, score, matchedSkills[], missingSkills[].
