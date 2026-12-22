@@ -101,28 +101,7 @@ public class PostingRepository {
     static final Duration SEEN_REFRESH = Duration.ofDays(1);
 
     /**
-     * Jobs still listed: reset the miss counter. A posting that had been closed and shows up again is reopened
-     * (boards occasionally drop a job for a few minutes); its alerts aren't resent. Only rows that change are
-     * written: a missed or closed job, or one whose last_seen_at is over {@link #SEEN_REFRESH} old.
-     */
-    public int markSeen(long boardId, Collection<String> externalIds, Instant now) {
-        if (externalIds.isEmpty()) {
-            return 0;
-        }
-        return jdbc.sql("""
-                        update postings set last_seen_at = :now, missing_count = 0, closed_at = null
-                        where board_id = :b and external_id = any(:ids)
-                          and (missing_count <> 0 or closed_at is not null or last_seen_at < :stale)
-                        """)
-                .param("now", Sql.ts(now))
-                .param("stale", Sql.ts(now.minus(SEEN_REFRESH)))
-                .param("b", boardId)
-                .param("ids", Sql.textArray(externalIds))
-                .update();
-    }
-
-    /**
-     * Closes every open posting of a board that stopped being checked (issue #193). {@link #markSeen} reopens the
+     * Closes every open posting of a board that stopped being checked (issue #193). {@link #markListed} reopens the
      * ones still listed if it comes back.
      *
      * @return ids of the postings closed
@@ -157,23 +136,43 @@ public class PostingRepository {
     }
 
     /**
-     * Open postings that are no longer listed get one more miss; at {@code closeAfterMisses} they close.
-     * One statement does both, so it can't half-apply.
+     * Applies a list a board answered with, in one statement (issue #243: the ids went to the database three times
+     * per changed list, about 0.8 MB an hour of the 5 GB a month Render includes; now once, and only the new ones
+     * are looked up before).
+     * <ul>
+     *   <li>Listed jobs reset their miss counter, and a closed one that shows up again reopens (boards occasionally
+     *       drop a job for a few minutes); its alerts aren't resent. Only rows that change are written (issue #176):
+     *       a missed or closed job, or one whose last_seen_at is over {@link #SEEN_REFRESH} old.</li>
+     *   <li>If the list is the board's whole list, its open postings that aren't listed get one more miss, and close at
+     *       {@code closeAfterMisses}. A partial list (Workday's newest jobs, issue #110) closes nothing.</li>
+     * </ul>
+     * One statement does both, so it can't half-apply; the two never write the same row. The ids are cast where
+     * they're read: {@code any((select ...))} would read the subquery as rows of arrays, not as the array.
      */
-    public Misses markMissing(long boardId, Collection<String> currentExternalIds, Instant now, int closeAfterMisses) {
+    public Misses markListed(long boardId, Collection<String> externalIds, boolean complete, Instant now,
+            int closeAfterMisses) {
         return misses(jdbc.sql("""
-                        with missed as (
+                        with listed as (select cast(:ids as text[]) as ids),
+                        seen as (
+                            update postings set last_seen_at = :now, missing_count = 0, closed_at = null
+                            where board_id = :b and external_id = any(cast((select ids from listed) as text[]))
+                              and (missing_count <> 0 or closed_at is not null or last_seen_at < :stale)
+                        ),
+                        missed as (
                             update postings set missing_count = missing_count + 1,
                                 closed_at = case when missing_count + 1 >= :closeAfter then :now end
-                            where board_id = :b and closed_at is null and not (external_id = any(:ids))
+                            where :complete and board_id = :b and closed_at is null
+                              and not (external_id = any(cast((select ids from listed) as text[])))
                             returning id, closed_at
                         )
                         select id, closed_at is not null as closed from missed
                         """)
-                .param("closeAfter", closeAfterMisses)
+                .param("ids", Sql.textArray(externalIds))
                 .param("now", Sql.ts(now))
+                .param("stale", Sql.ts(now.minus(SEEN_REFRESH)))
                 .param("b", boardId)
-                .param("ids", Sql.textArray(currentExternalIds)));
+                .param("complete", complete)
+                .param("closeAfter", closeAfterMisses));
     }
 
     /**

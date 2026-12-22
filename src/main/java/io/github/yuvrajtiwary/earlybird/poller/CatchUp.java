@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.DoubleSupplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,13 +31,15 @@ import org.slf4j.LoggerFactory;
  *
  * <p>They never become instant or digest alerts (see {@code Matcher}); they feed recent matches and /jobs.
  * {@link #MAX_PER_RUN} keeps the Gemini cost to about 134 calls a night, leaving most of the daily budget for
- * live jobs and resumes.
+ * live jobs and resumes. Issue #243: while the month's bandwidth is short, fewer (at least {@link #MIN_PER_RUN}): a
+ * Workday, Oracle or Eightfold job costs a call of its own, and these jobs feed /jobs, not alerts.
  */
 public class CatchUp {
 
     private static final Logger log = LoggerFactory.getLogger(CatchUp.class);
 
     static final int MAX_PER_RUN = 2000;
+    static final int MIN_PER_RUN = 200;
     /** Older dated jobs are left alone: anything posted over a month ago is likely filled or stale. */
     static final Duration MAX_AGE = Duration.ofDays(30);
     /**
@@ -68,12 +71,37 @@ public class CatchUp {
     private final BoardRepository boards;
     private final JobSources sources;
     private final Clock clock;
+    private final DoubleSupplier bandwidthShare;
 
     public CatchUp(PostingRepository postings, BoardRepository boards, JobSources sources, Clock clock) {
+        this(postings, boards, sources, clock, () -> 1);
+    }
+
+    /**
+     * @param bandwidthShare how much of a full night's catch-up the month's bandwidth allows, 0 to 1 (issue #243;
+     *                       {@link EgressGovernor#share()})
+     */
+    public CatchUp(PostingRepository postings, BoardRepository boards, JobSources sources, Clock clock,
+            DoubleSupplier bandwidthShare) {
         this.postings = postings;
         this.boards = boards;
         this.sources = sources;
         this.clock = clock;
+        this.bandwidthShare = bandwidthShare;
+    }
+
+    /**
+     * Candidates one night takes: {@link #MAX_PER_RUN} scaled by the bandwidth share, at least {@link #MIN_PER_RUN};
+     * none at a share of 0, when the month's bandwidth is all but used.
+     */
+    static int limit(double share) {
+        if (Double.isNaN(share)) {
+            return MAX_PER_RUN;
+        }
+        if (share <= 0) {
+            return 0;
+        }
+        return (int) Math.max(MIN_PER_RUN, Math.round(MAX_PER_RUN * Math.min(1, share)));
     }
 
     public static boolean isIndian(String location) {
@@ -82,7 +110,12 @@ public class CatchUp {
 
     public Result run() {
         Instant now = clock.instant();
-        List<CatchUpCandidate> candidates = postings.catchUpCandidates(INDIA_LOCATION, now.minus(MAX_AGE), MAX_PER_RUN);
+        int limit = limit(bandwidthShare.getAsDouble());
+        if (limit == 0) {
+            log.info("Catch-up skipped: the month's bandwidth is all but used");
+            return new Result(0, 0, 0, 0);
+        }
+        List<CatchUpCandidate> candidates = postings.catchUpCandidates(INDIA_LOCATION, now.minus(MAX_AGE), limit);
         Map<Long, List<CatchUpCandidate>> byBoard = candidates.stream()
                 .collect(Collectors.groupingBy(CatchUpCandidate::boardId));
         int described = 0, failed = 0;

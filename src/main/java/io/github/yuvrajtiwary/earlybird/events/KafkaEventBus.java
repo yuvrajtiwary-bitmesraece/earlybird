@@ -136,6 +136,9 @@ public final class KafkaEventBus implements EventBus, SmartLifecycle {
                 consumerGroup, clock, meters), backOff.usual());
         errors.setBackOffFunction((record, failure) -> backOff.forFailure(failure)); // a database outage is waited out
         errors.addNotRetryableExceptions(DeadLetterException.class);
+        // Issue #243: retry the failed event from memory, not by seeking back to it. A seek waits for the fetch already
+        // in flight, and with 50-second long polls (KafkaClients) that put up to 50 s on every retry.
+        errors.setSeekAfterError(false);
 
         var container = new KafkaMessageListenerContainer<>(consumers, properties);
         container.setCommonErrorHandler(errors);

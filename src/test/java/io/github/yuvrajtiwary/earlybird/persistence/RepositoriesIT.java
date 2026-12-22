@@ -13,6 +13,7 @@ import io.github.yuvrajtiwary.earlybird.poller.CatchUp;
 import io.github.yuvrajtiwary.earlybird.support.IntegrationTest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,7 @@ class RepositoriesIT {
     @Autowired ProcessedEventRepository processedEvents;
     @Autowired TelegramUpdateRepository telegramUpdates;
     @Autowired TickRepository ticks;
+    @Autowired EgressRepository egress;
 
     private Board newBoard() {
         String token = "board-" + UUID.randomUUID();
@@ -158,7 +160,7 @@ class RepositoriesIT {
         assertThat(postings.findById(posting.id()).orElseThrow().closedAt()).isEqualTo(later);
         assertThat(postings.closeAllOpen(posting.boardId(), later)).as("nothing open is left").isEmpty();
 
-        postings.markSeen(posting.boardId(), List.of(posting.externalId()), later.plusSeconds(60));
+        postings.markListed(posting.boardId(), List.of(posting.externalId()), true, later.plusSeconds(60), 2);
         assertThat(postings.findById(posting.id()).orElseThrow().closedAt()).isNull();
     }
 
@@ -552,78 +554,122 @@ class RepositoriesIT {
     }
 
     /**
-     * Issue #18: a board is hot only with a live India or remote job first seen in the window. Issue #100: a tech
-     * job, or one not tagged yet; a sales job doesn't count.
+     * Issue #243: a board is worth the tech jobs in India or remote it posted in the window, open or closed since:
+     * not a first check's baseline, not a repost, tagged with a tech role or not tagged yet. Issue #100: a sales job
+     * doesn't count.
      */
     @Test
-    void aBoardIsHotOnlyWithALiveIndiaOrRemoteTechJobFromTheWindow() {
+    void aBoardIsWorthTheWantedJobsItPostedInTheWindow() {
         Instant now = Instant.now();
-        Board live = newBoard();
+        Board busy = newBoard();
         Board baselineOnly = newBoard();
         Board abroad = newBoard();
         Board old = newBoard();
         Board empty = newBoard();
         Board sales = newBoard();
-        Board backend = newBoard();
-        posting(live, "Bengaluru, India", now.minus(Duration.ofDays(1)), false); // not tagged yet
+        Board reposted = newBoard();
+        posting(busy, "Bengaluru, India", now.minus(Duration.ofDays(1)), false); // not tagged yet
+        tags.upsert(tagged(posting(busy, "Pune, India", now, false), RoleCategory.BACKEND, Seniority.SENIOR, false));
+        Posting closed = posting(busy, "Remote", now.minus(Duration.ofDays(20)), false);
+        jdbc.sql("update postings set closed_at = now() where id = :id").param("id", closed.id()).update();
         posting(baselineOnly, "Pune, India", now, true);
         posting(abroad, "Austin, TX", now, false);
-        posting(old, "Remote", now.minus(Duration.ofDays(8)), false);
+        posting(old, "Remote", now.minus(Duration.ofDays(31)), false);
         tags.upsert(tagged(posting(sales, "Mumbai, India", now, false), RoleCategory.OTHER, Seniority.MID, false));
-        tags.upsert(tagged(posting(backend, "Pune, India", now, false), RoleCategory.BACKEND, Seniority.SENIOR, false));
+        Posting repost = posting(reposted, "Pune, India", now, false);
+        jdbc.sql("update postings set is_repost = true where id = :id").param("id", repost.id()).update();
 
-        Map<Long, BoardRepository.Heat> heat = heat(now);
+        Map<Long, BoardRepository.BoardValue> values = values(now);
 
-        assertThat(heat.get(live.id()).hot()).isTrue();
-        assertThat(heat.get(backend.id()).hot()).isTrue();
-        assertThat(heat.get(sales.id()).hot()).isFalse();
-        assertThat(List.of(baselineOnly, abroad, old, empty)).allSatisfy(b -> assertThat(heat.get(b.id()).hot()).isFalse());
-        assertThat(heat.values()).noneMatch(h -> List.of(live.id(), backend.id(), sales.id(), baselineOnly.id(),
-                abroad.id(), old.id(), empty.id()).contains(h.id()) && h.fresher());
+        assertThat(values.get(busy.id())).satisfies(v -> {
+            assertThat(v.relevant()).isEqualTo(3);
+            assertThat(v.fresher()).isZero();
+            assertThat(v.openFresher()).isFalse();
+            assertThat(v.source()).isEqualTo(Source.GREENHOUSE);
+            assertThat(v.checkIntervalS()).isEqualTo(busy.checkIntervalS());
+            assertThat(v.createdAt()).isEqualTo(busy.createdAt());
+        });
+        assertThat(List.of(baselineOnly, abroad, old, empty, sales, reposted))
+                .allSatisfy(b -> assertThat(values.get(b.id()).relevant()).as(b.token()).isZero());
     }
 
     /**
-     * Issue #100: a fresher board has a fresher-friendly, junior, new-grad or intern tech job in India or remote,
-     * open now (even from the first check) or first seen in the last 30 days.
+     * Issue #243: of those jobs, the entry-level ones (fresher-friendly, internships, or junior, new-grad or intern
+     * level) are counted again. Issue #100: a board with such a tech job in India or remote open now, even one from
+     * its first check, is marked.
      */
     @Test
-    void aBoardIsAFresherBoardWithAnOpenOrRecentEntryLevelTechJob() {
+    void entryLevelJobsAreCountedAgainAndAnOpenOneMarksTheBoard() {
         Instant now = Instant.now();
         Board openBaseline = newBoard();
-        Board recentClosed = newBoard();
-        Board oldClosed = newBoard();
+        Board closedNewGrad = newBoard();
         Board seniorOnly = newBoard();
         Board juniorSales = newBoard();
         Board juniorAbroad = newBoard();
+        Board intern = newBoard();
         tags.upsert(tagged(posting(openBaseline, "Bengaluru, India", now.minus(Duration.ofDays(60)), true),
                 RoleCategory.BACKEND, Seniority.UNKNOWN, true));
-        Posting recent = posting(recentClosed, "Remote - India", now.minus(Duration.ofDays(10)), false);
-        tags.upsert(tagged(recent, RoleCategory.FRONTEND, Seniority.NEW_GRAD, false));
-        Posting stale = posting(oldClosed, "Pune, India", now.minus(Duration.ofDays(40)), false);
-        tags.upsert(tagged(stale, RoleCategory.FRONTEND, Seniority.JUNIOR, false));
-        jdbc.sql("update postings set closed_at = now() where id in (:ids)")
-                .param("ids", List.of(recent.id(), stale.id())).update();
+        Posting newGrad = posting(closedNewGrad, "Remote - India", now.minus(Duration.ofDays(10)), false);
+        tags.upsert(tagged(newGrad, RoleCategory.FRONTEND, Seniority.NEW_GRAD, false));
+        jdbc.sql("update postings set closed_at = now() where id = :id").param("id", newGrad.id()).update();
         tags.upsert(tagged(posting(seniorOnly, "Pune, India", now, false), RoleCategory.BACKEND, Seniority.SENIOR, false));
         tags.upsert(tagged(posting(juniorSales, "Pune, India", now, false), RoleCategory.OTHER, Seniority.JUNIOR, true));
         tags.upsert(tagged(posting(juniorAbroad, "Austin, TX", now, false), RoleCategory.BACKEND, Seniority.JUNIOR, true));
+        tags.upsert(tagged(posting(intern, "Pune, India", now, false), RoleCategory.BACKEND, Seniority.UNKNOWN, false,
+                EmploymentType.INTERNSHIP));
 
-        Map<Long, BoardRepository.Heat> heat = heat(now);
+        Map<Long, BoardRepository.BoardValue> values = values(now);
 
-        assertThat(heat.get(openBaseline.id()).fresher()).isTrue();
-        assertThat(heat.get(recentClosed.id()).fresher()).isTrue();
-        assertThat(List.of(oldClosed, seniorOnly, juniorSales, juniorAbroad))
-                .allSatisfy(b -> assertThat(heat.get(b.id()).fresher()).as(b.token()).isFalse());
+        assertThat(worth(values, openBaseline)).containsExactly(0, 0, true);
+        assertThat(worth(values, closedNewGrad)).containsExactly(1, 1, false);
+        assertThat(worth(values, seniorOnly)).containsExactly(1, 0, false);
+        assertThat(worth(values, juniorSales)).containsExactly(0, 0, false);
+        assertThat(worth(values, juniorAbroad)).containsExactly(0, 0, false);
+        assertThat(worth(values, intern)).containsExactly(1, 1, true);
     }
 
-    private Map<Long, BoardRepository.Heat> heat(Instant now) {
-        return boards.heat(now.minus(Duration.ofDays(7)), now.minus(Duration.ofDays(30)), "(india|pune|bengaluru|remote)")
-                .stream().collect(Collectors.toMap(BoardRepository.Heat::id, h -> h));
+    private Map<Long, BoardRepository.BoardValue> values(Instant now) {
+        return boards.values(now.minus(Duration.ofDays(30)), "(india|pune|bengaluru|remote)")
+                .stream().collect(Collectors.toMap(BoardRepository.BoardValue::id, v -> v));
+    }
+
+    private static List<Object> worth(Map<Long, BoardRepository.BoardValue> values, Board board) {
+        BoardRepository.BoardValue v = values.get(board.id());
+        return List.of(v.relevant(), v.fresher(), v.openFresher());
     }
 
     private PostingTags tagged(Posting posting, RoleCategory role, Seniority seniority, boolean fresherFriendly) {
-        return new PostingTags(posting.id(), role, seniority, null, null, fresherFriendly, EmploymentType.FULL_TIME,
+        return tagged(posting, role, seniority, fresherFriendly, EmploymentType.FULL_TIME);
+    }
+
+    private PostingTags tagged(Posting posting, RoleCategory role, Seniority seniority, boolean fresherFriendly,
+            EmploymentType type) {
+        return new PostingTags(posting.id(), role, seniority, null, null, fresherFriendly, type,
                 WorkMode.HYBRID, RemoteScope.UNKNOWN, List.of(), List.of("IN"), List.of("Java"), "A role.",
                 Tagger.FALLBACK, null, NOW);
+    }
+
+    /**
+     * Issue #243: a month's bytes add up across calls (and restarts); a check budget is kept until a new one is
+     * stored, and the last one stored is found from a later month that has none yet.
+     */
+    @Test
+    void aMonthsBytesAddUpAndTheLastCheckBudgetIsKept() {
+        LocalDate march = LocalDate.parse("2031-03-01"); // far from any month the poller writes
+        LocalDate april = march.plusMonths(1);
+        try {
+            assertThat(egress.add(march.plusDays(16), 1_000, 640.5, NOW))
+                    .isEqualTo(new EgressRepository.Month(march, 1_000, 640.5));
+            assertThat(egress.add(march, 2_500, null, NOW)).isEqualTo(new EgressRepository.Month(march, 3_500, 640.5));
+            assertThat(egress.add(march, -7, 700.0, NOW)).as("never less").extracting(EgressRepository.Month::sentBytes)
+                    .isEqualTo(3_500L);
+            assertThat(egress.add(april, 10, null, NOW)).isEqualTo(new EgressRepository.Month(april, 10, null));
+
+            assertThat(egress.lastCheckBudgetKb()).contains(700.0);
+        } finally {
+            jdbc.sql("delete from egress_months where month in (:months)").param("months", List.of(march, april))
+                    .update();
+        }
     }
 
     /** Issue #18: a board that just turned hot is checked sooner; a failing one keeps its backoff. */
@@ -745,10 +791,11 @@ class RepositoriesIT {
 
     /**
      * Issue #176: a check writes only the listed jobs that change: a missed one is reset, a closed one reopens, and
-     * last_seen_at is refreshed only when it's over a day old. Every other listed job is left alone.
+     * last_seen_at is refreshed only when it's over a day old. Every other listed job is left alone. A partial list
+     * counts no misses.
      */
     @Test
-    void markSeenWritesOnlyJobsThatChange() {
+    void aListWritesOnlyTheListedJobsThatChange() {
         Board board = newBoard();
         Posting fresh = newPosting(board);
         Posting missed = newPosting(board);
@@ -761,10 +808,13 @@ class RepositoriesIT {
                 .param("t", Sql.ts(NOW.minus(Duration.ofDays(2)))).param("id", stale.id()).update();
         Instant later = NOW.plus(Duration.ofHours(1));
 
-        int written = postings.markSeen(board.id(), List.of(fresh.externalId(), missed.externalId(),
-                closed.externalId(), stale.externalId()), later);
+        Posting unlisted = newPosting(board);
 
-        assertThat(written).isEqualTo(3);
+        PostingRepository.Misses misses = postings.markListed(board.id(), List.of(fresh.externalId(),
+                missed.externalId(), closed.externalId(), stale.externalId()), false, later, 2);
+
+        assertThat(misses).isEqualTo(PostingRepository.Misses.NONE);
+        assertThat(postings.findById(unlisted.id()).orElseThrow().missingCount()).as("partial list").isZero();
         assertThat(postings.findById(fresh.id()).orElseThrow().lastSeenAt()).as("seen an hour ago: left alone")
                 .isEqualTo(NOW);
         assertThat(postings.findById(missed.id()).orElseThrow().missingCount()).isZero();
@@ -772,6 +822,38 @@ class RepositoriesIT {
         assertThat(reopened.closedAt()).isNull();
         assertThat(reopened.missingCount()).isZero();
         assertThat(postings.findById(stale.id()).orElseThrow().lastSeenAt()).isEqualTo(later);
+    }
+
+    /**
+     * Issue #243: a whole list gives each open job it leaves out one more miss and closes it at the second; jobs it
+     * lists, and jobs already closed, are left out of the count.
+     */
+    @Test
+    void aWholeListCountsAMissForEachOpenJobItLeavesOut() {
+        Board board = newBoard();
+        Posting listed = newPosting(board);
+        Posting leftOutOnce = newPosting(board);
+        Posting leftOutTwice = newPosting(board);
+        Posting alreadyClosed = newPosting(board);
+        jdbc.sql("update postings set missing_count = 1 where id = :id").param("id", leftOutTwice.id()).update();
+        jdbc.sql("update postings set missing_count = 2, closed_at = :t where id = :id")
+                .param("t", Sql.ts(NOW)).param("id", alreadyClosed.id()).update();
+        Instant later = NOW.plus(Duration.ofHours(1));
+
+        PostingRepository.Misses misses = postings.markListed(board.id(), List.of(listed.externalId()), true, later, 2);
+
+        assertThat(misses.closed()).containsExactly(leftOutTwice.id());
+        assertThat(misses.stillOpen()).isEqualTo(1);
+        assertThat(postings.findById(listed.id()).orElseThrow().missingCount()).isZero();
+        assertThat(postings.findById(leftOutOnce.id()).orElseThrow()).satisfies(p -> {
+            assertThat(p.missingCount()).isEqualTo(1);
+            assertThat(p.closedAt()).isNull();
+        });
+        assertThat(postings.findById(leftOutTwice.id()).orElseThrow().closedAt()).isEqualTo(later);
+        assertThat(postings.findById(alreadyClosed.id()).orElseThrow()).satisfies(p -> {
+            assertThat(p.missingCount()).isEqualTo(2);
+            assertThat(p.closedAt()).isEqualTo(NOW);
+        });
     }
 
     /** Issue #176: the tick counts boards in the database instead of loading them all. */

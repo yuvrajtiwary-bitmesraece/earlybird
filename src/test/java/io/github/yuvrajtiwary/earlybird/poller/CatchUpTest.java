@@ -52,6 +52,10 @@ class CatchUpTest {
 
     /** Every platform answers with these jobs (the boards here are all Lever), or fails if the token is "down". */
     private CatchUp catchUp(List<SourceJob> jobs) {
+        return catchUp(jobs, 1);
+    }
+
+    private CatchUp catchUp(List<SourceJob> jobs, double bandwidthShare) {
         List<JobSource> all = java.util.Arrays.stream(Source.values()).<JobSource>map(source -> new JobSource() {
             @Override
             public Source source() {
@@ -68,7 +72,25 @@ class CatchUpTest {
                 return new FetchResult.Jobs(jobs, null);
             }
         }).toList();
-        return new CatchUp(postings, boards, new JobSources(all), Clock.fixed(NOW, ZoneOffset.UTC));
+        return new CatchUp(postings, boards, new JobSources(all), Clock.fixed(NOW, ZoneOffset.UTC),
+                () -> bandwidthShare);
+    }
+
+    /**
+     * Issue #243: while the month's bandwidth is short, a night takes fewer jobs, at least 200; none when it's all
+     * but used.
+     */
+    @Test
+    void aNightTakesFewerJobsWhileTheMonthsBandwidthIsShort() {
+        assertThat(CatchUp.limit(1)).isEqualTo(CatchUp.MAX_PER_RUN);
+        assertThat(CatchUp.limit(3)).isEqualTo(CatchUp.MAX_PER_RUN);
+        assertThat(CatchUp.limit(0.5)).isEqualTo(1000);
+        assertThat(CatchUp.limit(0.02)).isEqualTo(CatchUp.MIN_PER_RUN);
+        assertThat(CatchUp.limit(0)).isZero();
+        assertThat(CatchUp.limit(Double.NaN)).isEqualTo(CatchUp.MAX_PER_RUN);
+
+        assertThat(catchUp(List.of(), 0).run()).isEqualTo(new CatchUp.Result(0, 0, 0, 0));
+        verify(postings, never()).catchUpCandidates(anyString(), any(), anyInt());
     }
 
     @Test

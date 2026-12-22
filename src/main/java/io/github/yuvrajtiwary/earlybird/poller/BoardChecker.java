@@ -19,17 +19,12 @@ import io.github.yuvrajtiwary.earlybird.sources.JobSources;
 import io.github.yuvrajtiwary.earlybird.sources.SourceException;
 import io.github.yuvrajtiwary.earlybird.sources.SourceJob;
 import io.micrometer.core.instrument.MeterRegistry;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -81,7 +76,10 @@ public class BoardChecker {
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final MeterRegistry meters;
-    /** Each board's last list as this process applied it (issue #222). Lost on restart, which costs one compare. */
+    /**
+     * Each board's last list as this process applied it (issue #222). Lost on restart, which costs one compare. About
+     * 80,000 ids in all, ~4 MB.
+     */
     private final Map<Long, LastList> lastLists = new ConcurrentHashMap<>();
 
     public BoardChecker(JobSources sources, BoardRepository boards, PostingRepository postings, EventBus bus,
@@ -100,13 +98,14 @@ public class BoardChecker {
      * row still shows that check, and no open job of the board is counting misses, comparing again would change
      * nothing: every listed job is stored and open, and none is left out. So only the board's times are written.
      *
-     * @param ids        fingerprint of the listed external ids, or null when unknown (a 304 after a restart)
+     * @param ids        the listed external ids, sorted, or null when unknown (a 304 after a restart). Every one of
+     *                   them is stored (issue #243): a list whose new jobs weren't all stored isn't kept
      * @param complete   whether that list was the board's whole list (a partial one closes nothing)
      * @param settled    no open job of the board is counting misses
      * @param checkedAt  the check written to the board's last_checked_at and last_success_at
      * @param comparedAt when the list was last compared with the database in full
      */
-    record LastList(byte[] ids, boolean complete, boolean settled, Instant checkedAt, Instant comparedAt) {
+    record LastList(String[] ids, boolean complete, boolean settled, Instant checkedAt, Instant comparedAt) {
 
         /**
          * The board row shows this check and no other since: no failure, no other process's check. Check times are
@@ -170,22 +169,15 @@ public class BoardChecker {
         return new Batch();
     }
 
-    static byte[] fingerprint(List<String> externalIds) {
-        List<String> sorted = new ArrayList<>(externalIds);
-        Collections.sort(sorted);
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
-        ByteBuffer length = ByteBuffer.allocate(Integer.BYTES);
-        for (String id : sorted) {
-            byte[] bytes = id.getBytes(StandardCharsets.UTF_8);
-            digest.update(length.clear().putInt(bytes.length).array()); // length first: ids can't run together
-            digest.update(bytes);
-        }
-        return digest.digest();
+    static String[] sorted(List<String> externalIds) {
+        String[] sorted = externalIds.toArray(String[]::new);
+        Arrays.sort(sorted);
+        return sorted;
+    }
+
+    /** Whether {@code id} is one of {@code sorted}, which is sorted. */
+    private static boolean in(String[] sorted, String id) {
+        return Arrays.binarySearch(sorted, id) >= 0;
     }
 
     /**
@@ -340,7 +332,7 @@ public class BoardChecker {
         var listed = (FetchResult.Jobs) fetched;
         List<SourceJob> jobs = BoardDiffer.dedupe(listed.jobs());
         List<String> currentIds = jobs.stream().map(SourceJob::externalId).toList();
-        byte[] ids = fingerprint(currentIds);
+        String[] ids = sorted(currentIds);
 
         // Issue #222: the same list as last time, every job of it stored and open, none left out. Nothing to write
         // but the board's times. Most checks of boards without ETags (Keka, Workday, Oracle...) are like this. An empty
@@ -360,8 +352,15 @@ public class BoardChecker {
             return BoardCheckResult.suspiciousEmpty(board, error);
         }
 
-        // 3. Which jobs are new? Fill in descriptions only for those (Greenhouse lists don't carry them).
-        Set<String> knownIds = postings.findExternalIds(board.id(), currentIds);
+        // 3. Which jobs are new? Issue #243: the jobs of the last list applied are all stored, so only the others are
+        //    looked up; sending every id made a changed list cost kilobytes of Render's monthly bandwidth. Fill in
+        //    descriptions only for the new ones (Greenhouse lists don't carry them).
+        String[] before = last == null ? null : last.ids();
+        Set<String> knownIds = new HashSet<>(postings.findExternalIds(board.id(),
+                before == null ? currentIds : currentIds.stream().filter(id -> !in(before, id)).toList()));
+        if (before != null) {
+            currentIds.stream().filter(id -> in(before, id)).forEach(knownIds::add);
+        }
         List<SourceJob> fresh = BoardDiffer.newJobs(jobs, knownIds);
         // Issue #145: hundreds of "new" jobs at once means the site changed its ids. Store them like a baseline.
         boolean flood = !baseline && BoardDiffer.isFlood(fresh.size(), jobs.size());
@@ -408,10 +407,8 @@ public class BoardChecker {
         record Applied(List<Posting> inserted, PostingRepository.Misses misses) {}
         Applied applied = transaction.execute(status -> {
             List<Posting> inserted = postings.insertAll(rows);
-            postings.markSeen(board.id(), knownIds, now);
-            PostingRepository.Misses misses = listed.complete()
-                    ? postings.markMissing(board.id(), currentIds, now, BoardDiffer.CLOSE_AFTER_MISSES)
-                    : PostingRepository.Misses.NONE;
+            PostingRepository.Misses misses = postings.markListed(board.id(), currentIds, listed.complete(), now,
+                    BoardDiffer.CLOSE_AFTER_MISSES);
             boards.recordSuccess(board.id(), now, jobs.size(), listed.etag());
             return new Applied(inserted, misses);
         });
@@ -443,7 +440,7 @@ public class BoardChecker {
      * Whether a list can skip the full compare (issue #222): the same ids as the last list applied, as complete, with
      * no job left out still counting misses, compared in full within {@link #FULL_COMPARE_EVERY}.
      */
-    private static boolean unchanged(LastList last, byte[] ids, boolean complete, Instant now) {
+    private static boolean unchanged(LastList last, String[] ids, boolean complete, Instant now) {
         return last != null && last.ids() != null && Arrays.equals(last.ids(), ids) && last.complete() == complete
                 && (last.settled() || !complete) && now.isBefore(last.comparedAt().plus(FULL_COMPARE_EVERY));
     }

@@ -4,6 +4,8 @@ import static io.github.yuvrajtiwary.earlybird.persistence.Source.ASHBY;
 import static io.github.yuvrajtiwary.earlybird.persistence.Source.GREENHOUSE;
 import static io.github.yuvrajtiwary.earlybird.persistence.Source.KEKA;
 import static io.github.yuvrajtiwary.earlybird.persistence.Source.LEVER;
+import static io.github.yuvrajtiwary.earlybird.persistence.Source.WORKDAY;
+import static io.github.yuvrajtiwary.earlybird.persistence.Source.ZOHO;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
@@ -15,273 +17,390 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.yuvrajtiwary.earlybird.persistence.BoardRepository;
-import io.github.yuvrajtiwary.earlybird.persistence.BoardRepository.Heat;
+import io.github.yuvrajtiwary.earlybird.persistence.BoardRepository.BoardValue;
 import io.github.yuvrajtiwary.earlybird.persistence.Source;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 
-/** Issue #18: board checks fit an hourly budget, so Render's 5 GB/month outbound allowance holds. */
+/**
+ * Issues #18, #100 and #243: boards are checked as often as the wanted jobs they post are worth for the bytes a check
+ * costs, within an hourly cap on checks and the bandwidth governor's byte budget.
+ */
 class CheckPlannerTest {
 
-    private final List<Heat> boards = new ArrayList<>();
+    private static final Instant NOW = Instant.parse("2026-12-22T15:00:00Z");
+    private static final Instant OLD = NOW.minus(Duration.ofDays(90));
+    private static final double NO_BYTE_LIMIT = Double.POSITIVE_INFINITY;
 
-    private void add(Source source, int count, boolean hot) {
+    private final List<BoardValue> boards = new ArrayList<>();
+
+    /** Adds {@code count} boards that each posted {@code relevant} wanted jobs (none for freshers) in the window. */
+    private List<BoardValue> add(Source source, int count, int relevant) {
+        List<BoardValue> added = new ArrayList<>();
         for (int i = 0; i < count; i++) {
-            boards.add(new Heat(boards.size() + 1, source, source.checkIntervalSeconds(), hot));
+            BoardValue b = new BoardValue(boards.size() + 1, source, source.checkIntervalSeconds(), OLD, relevant, 0,
+                    false);
+            boards.add(b);
+            added.add(b);
         }
+        return added;
     }
 
-    /** Fresher boards (issue #100); most are hot as well. */
-    private void addFresher(Source source, int count, boolean hot) {
-        for (int i = 0; i < count; i++) {
-            boards.add(new Heat(boards.size() + 1, source, source.checkIntervalSeconds(), hot, true));
-        }
+    private BoardValue addOne(BoardValue board) {
+        boards.add(board);
+        return board;
     }
 
-    private int intervalOfFresher(CheckPlanner.Plan plan, Source source) {
-        Heat board = boards.stream().filter(b -> b.source() == source && b.fresher()).findFirst().orElseThrow();
+    private BoardValue board(Source source, int relevant, int fresher, boolean openFresher, Instant created) {
+        return new BoardValue(boards.size() + 1, source, source.checkIntervalSeconds(), created, relevant, fresher,
+                openFresher);
+    }
+
+    private static CheckPlanner.Plan plan(List<BoardValue> boards, double checksPerHour, double costKb) {
+        return CheckPlanner.plan(boards, new CheckPlanner.Budget(checksPerHour, costKb), CheckPlanner.MAX_INTERVAL_S,
+                NOW);
+    }
+
+    private static int interval(CheckPlanner.Plan plan, BoardValue board) {
         return plan.intervals().get(board.id());
     }
 
-    private int intervalOf(CheckPlanner.Plan plan, Source source, boolean hot) {
-        Heat board = boards.stream().filter(b -> b.source() == source && b.hot() == hot && !b.fresher()).findFirst()
-                .orElseThrow();
-        return plan.intervals().get(board.id());
+    /** A plan's intervals are ladder steps, hence whole ticks. */
+    private static void assertOnTheLadder(CheckPlanner.Plan plan) {
+        assertThat(plan.intervals().values()).allSatisfy(s -> {
+            assertThat(s % CheckPlanner.TICK_S).isZero();
+            assertThat(CheckPlanner.LADDER_S).contains(s);
+        });
     }
 
-    /** Ticks come every 3 minutes, so any other interval would be stretched to the next whole tick anyway. */
-    private static void assertWholeTicks(CheckPlanner.Plan plan) {
-        assertThat(plan.intervals().values()).allSatisfy(s -> assertThat(s % CheckPlanner.TICK_S).isZero());
-    }
-
-    /** Production on 2026-11-29: 18 of 342 boards had a live India or remote job in the last week. */
+    /** The money shot of issue #243: a board that posts the jobs users want is checked far more often. */
     @Test
-    void underBudgetHotBoardsKeepTheirFastestIntervalAndQuietOnesAreCheckedEveryNineMinutes() {
-        add(GREENHOUSE, 9, true);
-        add(ASHBY, 6, true);
-        add(LEVER, 2, true);
-        add(KEKA, 1, true);
-        add(GREENHOUSE, 138, false);
-        add(ASHBY, 65, false);
-        add(LEVER, 42, false);
-        add(KEKA, 79, false);
+    void boardsThatPostWantedJobsAreCheckedMoreOftenThanQuietOnes() {
+        BoardValue busy = add(GREENHOUSE, 1, 40).getFirst();
+        BoardValue some = add(GREENHOUSE, 1, 4).getFirst();
+        add(GREENHOUSE, 300, 0);
+        BoardValue quiet = boards.getLast();
 
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
+        CheckPlanner.Plan plan = plan(boards, 3000, 300);
 
-        assertThat(intervalOf(plan, GREENHOUSE, true)).isEqualTo(180);
-        assertThat(intervalOf(plan, KEKA, true)).isEqualTo(720); // Keka's 10 minutes, as the whole ticks it really is
-        assertThat(intervalOf(plan, GREENHOUSE, false)).isEqualTo(540);
-        assertThat(intervalOf(plan, KEKA, false)).isEqualTo(720);
-        assertThat(plan.hotBoards()).isEqualTo(18);
-        assertThat(plan.quietBoards()).isEqualTo(324);
-        // 17 hot x 20 + 1 hot Keka x 5 + 245 quiet x 6.67 + 79 quiet Keka x 5, down from ~5,550 checks an hour
-        assertThat(plan.checksPerHour()).isCloseTo(2373.3, within(0.5));
-        assertWholeTicks(plan);
-    }
-
-    @Test
-    void quietBoardsAreCheckedLessOftenWhenTheBudgetNeedsIt() {
-        add(GREENHOUSE, 60, true);   // 1,200 checks an hour
-        add(GREENHOUSE, 500, false); // 3,333 an hour at 9 minutes: too many for the 1,800 left
-
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
-
-        assertThat(intervalOf(plan, GREENHOUSE, true)).isEqualTo(180);
-        assertThat(intervalOf(plan, GREENHOUSE, false)).isEqualTo(1080); // 1,000 s, rounded up to 6 ticks
-        assertThat(plan.checksPerHour()).isLessThanOrEqualTo(3000).isGreaterThan(2800);
-        assertWholeTicks(plan);
-    }
-
-    @Test
-    void quietBoardsAreStillCheckedAtTheSlowestIntervalWhenThereAreTooManyForTheBudget() {
-        add(ASHBY, 6000, false);
-
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
-
-        assertThat(plan.intervals().values()).containsOnly(CheckPlanner.MAX_INTERVAL_S);
-        assertThat(plan.checksPerHour()).isCloseTo(6000 * 3600.0 / CheckPlanner.MAX_INTERVAL_S,
-                org.assertj.core.data.Offset.offset(0.01)); // over budget: the planner logs a warning
-    }
-
-    /** Issue #233: a longer wait lets a budget below the 45-minute floor take effect, as for December's bandwidth. */
-    @Test
-    void aLongerMaximumWaitLetsALowBudgetHold() {
-        add(ASHBY, 1200, false);
-
-        CheckPlanner.Plan floored = CheckPlanner.plan(boards, 1000);
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 1000, 120 * 60);
-
-        assertThat(floored.checksPerHour()).isCloseTo(1600, org.assertj.core.data.Offset.offset(0.01));
-        assertThat(plan.checksPerHour()).isLessThanOrEqualTo(1000.01).isGreaterThan(900);
-        assertThat(plan.intervals().values()).allSatisfy(i -> assertThat(i).isLessThanOrEqualTo(120 * 60));
-        assertWholeTicks(plan);
-    }
-
-    @Test
-    void hotBoardsSlowDownRatherThanTakeMoreThanTheirShareOfTheBudget() {
-        add(LEVER, 150, true);  // 3,000 an hour at 3 minutes; their share is 60% = 1,800
-        add(LEVER, 100, false);
-
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
-
-        assertThat(intervalOf(plan, LEVER, true)).isEqualTo(360); // 300 s, rounded up to 2 ticks
-        assertThat(intervalOf(plan, LEVER, false)).isEqualTo(540);
-        assertThat(plan.checksPerHour()).isCloseTo(1500 + 666.7, within(0.5)).isLessThanOrEqualTo(3000);
-        assertWholeTicks(plan);
+        assertThat(interval(plan, busy)).isLessThan(interval(plan, some));
+        assertThat(interval(plan, some)).isLessThan(interval(plan, quiet));
+        assertThat(plan.costKb()).isLessThanOrEqualTo(300 * 1.2); // the ladder rounds to the nearest step
+        assertOnTheLadder(plan);
     }
 
     /**
-     * Issue #100, production's heat on 2026-12-01 under the new rules: 117 fresher boards (73 on Greenhouse, Ashby
-     * and Lever, 44 on Keka), 63 more hot for tech jobs (17 on Keka), and 443 quiet (153 on Keka). Before, 194
-     * boards were hot, half of them for non-tech jobs, and quiet boards waited 27 minutes.
+     * For the same value, a platform whose check costs more is checked less often, by the square root of the cost
+     * ratio: a Keka check (~2.6 KB) costs 7.4 times a Greenhouse 304, so about 2.7 times longer between checks.
      */
     @Test
-    void fresherBoardsComeFirstAndEverythingFitsTheBudget() {
-        addFresher(GREENHOUSE, 30, true);
-        addFresher(ASHBY, 14, false); // an open junior job seen at the first check, nothing new this week
-        addFresher(LEVER, 29, true);
-        addFresher(KEKA, 44, true);
-        add(GREENHOUSE, 23, true);
-        add(ASHBY, 15, true);
-        add(LEVER, 8, true);
-        add(KEKA, 17, true);
-        add(GREENHOUSE, 158, false);
-        add(ASHBY, 115, false);
-        add(LEVER, 17, false);
-        add(KEKA, 153, false);
+    void anExpensiveCheckIsMadeLessOftenBySquareRootOfItsCost() {
+        BoardValue greenhouse = add(GREENHOUSE, 1, 10).getFirst();
+        BoardValue keka = add(KEKA, 1, 10).getFirst();
+        add(LEVER, 400, 0);
 
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
+        CheckPlanner.Plan plan = plan(boards, 3000, 250);
 
-        // Fresher boards want 1,680 checks an hour against a share of 900, so they slow to 6 minutes.
-        assertThat(intervalOfFresher(plan, GREENHOUSE)).isEqualTo(360);
-        assertThat(intervalOfFresher(plan, ASHBY)).isEqualTo(360);
-        assertThat(intervalOf(plan, GREENHOUSE, true)).isEqualTo(360);
-        assertThat(intervalOf(plan, GREENHOUSE, false)).isEqualTo(1260);
-        assertThat(plan.fresherBoards()).isEqualTo(117);
-        assertThat(plan.hotBoards()).isEqualTo(63);
-        assertThat(plan.quietBoards()).isEqualTo(443);
-        assertThat(plan.checksPerHour()).isLessThanOrEqualTo(3000).isGreaterThan(2400);
-        assertWholeTicks(plan);
+        double ratio = (double) interval(plan, keka) / interval(plan, greenhouse);
+        double expected = Math.sqrt(CheckPlanner.CHECK_COST_KB.get(KEKA) / CheckPlanner.CHECK_COST_KB.get(GREENHOUSE));
+        assertThat(ratio).isBetween(expected / 1.5, expected * 1.5);
     }
 
-    /** Fewer fresher boards fit their share, and keep the fastest interval. */
     @Test
-    void aFewFresherBoardsAreCheckedEveryThreeMinutes() {
-        addFresher(GREENHOUSE, 30, false);
-        add(GREENHOUSE, 60, true);
-        add(GREENHOUSE, 300, false);
+    void thePlanFitsTheByteBudgetAndTheCheckCap() {
+        add(GREENHOUSE, 200, 2);
+        add(ASHBY, 100, 1);
+        add(KEKA, 150, 0);
+        add(ZOHO, 20, 0);
+        add(GREENHOUSE, 40, 30);
 
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
+        CheckPlanner.Plan small = plan(boards, 3000, 800);
+        CheckPlanner.Plan capped = plan(boards, 500, NO_BYTE_LIMIT);
 
-        assertThat(intervalOfFresher(plan, GREENHOUSE)).isEqualTo(180);
-        assertThat(intervalOf(plan, GREENHOUSE, true)).isEqualTo(180);
-        assertThat(plan.checksPerHour()).isLessThanOrEqualTo(3000);
+        assertThat(small.costKb()).isLessThanOrEqualTo(800 * 1.2);
+        assertThat(capped.checksPerHour()).isLessThanOrEqualTo(500 * 1.2);
+        assertOnTheLadder(small);
+        assertOnTheLadder(capped);
     }
 
-    /** Issue #100: when hot boards are over their share, they slow down and fresher boards don't. */
+    /** More bytes buy shorter waits: the planner's own measure of quality. */
     @Test
-    void hotBoardsSlowDownBeforeFresherOnes() {
-        addFresher(LEVER, 30, true); // 600 checks an hour
-        add(LEVER, 120, true);       // 2,400 an hour; only 1,200 left of the hot share
-        add(LEVER, 100, false);
+    void aBiggerBudgetShortensTheWaitOfAWantedJob() {
+        add(GREENHOUSE, 50, 12);
+        add(GREENHOUSE, 300, 0);
+        add(KEKA, 100, 1);
 
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
+        double tight = plan(boards, 3000, 500).expectedDelayMinutes();
+        double roomy = plan(boards, 3000, 2000).expectedDelayMinutes();
 
-        assertThat(intervalOfFresher(plan, LEVER)).isEqualTo(180);
-        assertThat(intervalOf(plan, LEVER, true)).isEqualTo(360);
-        assertThat(plan.checksPerHour()).isLessThanOrEqualTo(3000);
-        assertWholeTicks(plan);
+        assertThat(roomy).isLessThan(tight);
     }
 
-    /** Issue #100: fresher boards have a share too, so a flood of them can't starve everything else. */
+    /** No board is checked faster than its source allows: Keka's 10 minutes are 12 in whole ticks. */
     @Test
-    void fresherBoardsSlowDownPastTheirShare() {
-        addFresher(GREENHOUSE, 90, true); // 1,800 an hour, against a share of 900
-        add(GREENHOUSE, 300, false);
+    void noBoardIsCheckedFasterThanItsSourceAllows() {
+        BoardValue greenhouse = add(GREENHOUSE, 1, 500).getFirst();
+        BoardValue keka = add(KEKA, 1, 500).getFirst();
+        BoardValue zoho = add(ZOHO, 1, 500).getFirst();
 
-        CheckPlanner.Plan plan = CheckPlanner.plan(boards, 3000);
+        CheckPlanner.Plan plan = plan(boards, 3000, NO_BYTE_LIMIT);
 
-        assertThat(intervalOfFresher(plan, GREENHOUSE)).isEqualTo(360);
-        assertThat(intervalOf(plan, GREENHOUSE, false)).isEqualTo(540);
-        assertThat(plan.checksPerHour()).isLessThanOrEqualTo(3000);
+        assertThat(interval(plan, greenhouse)).isEqualTo(180);
+        assertThat(interval(plan, keka)).isEqualTo(720);
+        assertThat(interval(plan, zoho)).isEqualTo(900);
+    }
+
+    /**
+     * Issue #233: while the budget allows, no board waits more than POLLER_MAX_INTERVAL_MINUTES (45 by default). When
+     * checking every board that often would take over half the budget, the quiet ones wait longer, up to 6 hours.
+     */
+    @Test
+    void quietBoardsWaitAtMostTheMaxIntervalWhileTheBudgetAllowsAndUpToSixHoursWhenItDoesnt() {
+        add(GREENHOUSE, 20, 10);
+        add(GREENHOUSE, 500, 0);
+        add(KEKA, 200, 0);
+
+        CheckPlanner.Plan roomy = plan(boards, 3000, NO_BYTE_LIMIT);
+        CheckPlanner.Plan tight = plan(boards, 3000, 200);
+
+        assertThat(roomy.intervals().values()).allSatisfy(s -> assertThat(s).isLessThanOrEqualTo(2700));
+        assertThat(roomy.floorIntervalS()).isLessThanOrEqualTo(2700);
+        assertThat(tight.intervals().values()).anySatisfy(s -> assertThat(s).isGreaterThan(2700))
+                .allSatisfy(s -> assertThat(s).isLessThanOrEqualTo(CheckPlanner.LONGEST_INTERVAL_S));
+    }
+
+    /**
+     * In a month that can't afford every board every 6 hours, the quiet ones wait longer first, so the boards that
+     * post wanted jobs stay quick.
+     */
+    @Test
+    void inAShortMonthQuietBoardsWaitPastSixHoursBeforeBusyOnesSlow() {
+        List<BoardValue> quiet = add(KEKA, 300, 0); // every 6 hours: 130 KB an hour
+        BoardValue busy = add(GREENHOUSE, 10, 50).getFirst();
+
+        CheckPlanner.Plan plan = plan(boards, 3000, 100);
+
+        assertThat(interval(plan, busy)).isLessThan(CheckPlanner.LONGEST_INTERVAL_S);
+        assertThat(quiet).allSatisfy(b -> assertThat(interval(plan, b)).isGreaterThan(CheckPlanner.LONGEST_INTERVAL_S)
+                .isLessThanOrEqualTo(CheckPlanner.EMERGENCY_INTERVAL_S));
+        assertThat(plan.costKb()).isLessThanOrEqualTo(100 * 1.2);
+    }
+
+    /**
+     * A month that can't afford a check of every board in 6 hours slows them all alike rather than run out: Render
+     * would suspend the service until the next month. Never slower than a check a day.
+     */
+    @Test
+    void aBudgetTooSmallForTheFloorSlowsEveryBoardAlikeUpToOnceADay() {
+        add(KEKA, 300, 0); // every 6 hours: 300 × 2.6 KB ÷ 6 = 130 KB an hour
+
+        CheckPlanner.Plan half = plan(boards, 3000, 65);
+        CheckPlanner.Plan none = plan(boards, 3000, 1);
+
+        assertThat(half.intervals().values()).containsOnly(12 * 3600);
+        assertThat(half.costKb()).isCloseTo(65, within(1.0));
+        assertThat(none.intervals().values()).containsOnly(CheckPlanner.EMERGENCY_INTERVAL_S);
+    }
+
+    /**
+     * Workday's lane manages ~200 checks an hour behind its 429s; planning more only defers them. So Workday is scaled
+     * to the lane, its most valuable boards first, and the bytes it frees go to other platforms.
+     */
+    @Test
+    void workdayIsPlannedWithinWhatItsLaneManagesMostValuableBoardsFirst() {
+        BoardValue big = add(WORKDAY, 1, 120).getFirst();
+        add(WORKDAY, 348, 3);
+        BoardValue small = boards.getLast();
+        add(GREENHOUSE, 100, 2);
+
+        CheckPlanner.Plan plan = plan(boards, 3000, NO_BYTE_LIMIT);
+
+        double workday = boards.stream().filter(b -> b.source() == WORKDAY)
+                .mapToDouble(b -> 3600.0 / interval(plan, b)).sum();
+        assertThat(workday).isLessThanOrEqualTo(CheckPlanner.WORKDAY_CHECKS_PER_HOUR * 1.25);
+        assertThat(interval(plan, big)).isLessThan(interval(plan, small));
+    }
+
+    /** Most users are freshers: a fresher job counts three times, and an open one adds to a board's value. */
+    @Test
+    void fresherJobsCountThreeTimesAndAnOpenOneAddsToTheValue() {
+        BoardValue plain = board(GREENHOUSE, 3, 0, false, OLD);
+        BoardValue fresher = board(GREENHOUSE, 3, 3, false, OLD);
+        BoardValue open = board(GREENHOUSE, 3, 0, true, OLD);
+
+        assertThat(CheckPlanner.value(plain, NOW)).isEqualTo(3 + CheckPlanner.PRIOR);
+        assertThat(CheckPlanner.value(fresher, NOW)).isEqualTo(3 + 3 * CheckPlanner.FRESHER_WEIGHT + CheckPlanner.PRIOR);
+        assertThat(CheckPlanner.value(open, NOW))
+                .isEqualTo(3 + CheckPlanner.OPEN_FRESHER_BONUS + CheckPlanner.PRIOR);
+    }
+
+    /**
+     * A board younger than the 30-day window is judged by its rate so far (at least a week), so one added a week ago
+     * with 2 wanted jobs counts like an old board with 8 or more, not like one with 2.
+     */
+    @Test
+    void aNewBoardIsJudgedByItsRateSoFar() {
+        BoardValue week = board(GREENHOUSE, 2, 0, false, NOW.minus(Duration.ofDays(7)));
+        BoardValue day = board(GREENHOUSE, 2, 0, false, NOW.minus(Duration.ofDays(1)));
+        BoardValue unknown = board(GREENHOUSE, 2, 0, false, null);
+
+        assertThat(CheckPlanner.value(week, NOW)).isCloseTo(2 * 30.0 / 7 + CheckPlanner.PRIOR, within(1e-9));
+        assertThat(CheckPlanner.value(day, NOW)).as("at least a week").isEqualTo(CheckPlanner.value(week, NOW));
+        assertThat(CheckPlanner.value(unknown, NOW)).isEqualTo(2 + CheckPlanner.PRIOR);
+    }
+
+    /** Every board keeps a prior, so one with no wanted job in a month is still checked now and then. */
+    @Test
+    void aBoardWithNoWantedJobIsStillChecked() {
+        BoardValue quiet = add(KEKA, 1, 0).getFirst();
+        add(GREENHOUSE, 50, 20);
+
+        CheckPlanner.Plan plan = plan(boards, 3000, 300);
+
+        assertThat(CheckPlanner.value(quiet, NOW)).isPositive();
+        assertThat(interval(plan, quiet)).isLessThanOrEqualTo(CheckPlanner.LONGEST_INTERVAL_S);
+    }
+
+    /** The wait is half a board's interval, weighted by its value. */
+    @Test
+    void theExpectedWaitIsHalfTheIntervalWeightedByValue() {
+        BoardValue a = addOne(board(GREENHOUSE, 9, 0, false, OLD)); // value 9.5
+        BoardValue b = addOne(board(GREENHOUSE, 0, 0, false, OLD)); // value 0.5
+
+        double minutes = CheckPlanner.delayMinutes(List.of(a, b), Map.of(a.id(), 600, b.id(), 6000), NOW);
+
+        assertThat(minutes).isCloseTo((9.5 * 300 + 0.5 * 3000) / 10 / 60, within(1e-9));
+    }
+
+    @Test
+    void intervalsSnapToTheNearestLadderStep() {
+        assertThat(CheckPlanner.onLadder(100)).isEqualTo(180);
+        assertThat(CheckPlanner.onLadder(2650)).isEqualTo(2700);
+        assertThat(CheckPlanner.onLadder(2600)).as("nearer by ratio").isEqualTo(2520);
+        assertThat(CheckPlanner.onLadder(5000)).isEqualTo(5400);
+        assertThat(CheckPlanner.onLadder(30_000)).isEqualTo(28_800);
+        assertThat(CheckPlanner.onLadder(999_999)).isEqualTo(CheckPlanner.EMERGENCY_INTERVAL_S);
     }
 
     @Test
     void withAdaptiveSchedulingOffEveryBoardIsCheckedAtItsFastestInterval() {
-        add(GREENHOUSE, 2, false);
-        add(KEKA, 1, false);
-        add(ASHBY, 1, true);
+        BoardValue greenhouse = add(GREENHOUSE, 1, 0).getFirst();
+        BoardValue keka = add(KEKA, 1, 0).getFirst();
 
-        CheckPlanner.Plan plan = CheckPlanner.fixed(boards);
+        CheckPlanner.Plan plan = CheckPlanner.fixed(boards, NOW);
 
-        assertThat(intervalOf(plan, GREENHOUSE, false)).isEqualTo(180);
-        assertThat(intervalOf(plan, KEKA, false)).isEqualTo(600);
-        assertThat(intervalOf(plan, ASHBY, true)).isEqualTo(180);
-        assertThat(plan.checksPerHour()).isCloseTo(66, within(0.5));
+        assertThat(interval(plan, greenhouse)).isEqualTo(180);
+        assertThat(interval(plan, keka)).isEqualTo(600);
+        assertThat(plan.checksPerHour()).isCloseTo(26, within(0.5));
+    }
+
+    @Test
+    void anEmptyBoardListIsAnEmptyPlan() {
+        assertThat(plan(List.of(), 3000, 500).intervals()).isEmpty();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<EgressGovernor> governor(EgressGovernor governor) {
+        ObjectProvider<EgressGovernor> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(governor);
+        return provider;
     }
 
     @Test
     void rebalanceStoresOnlyTheIntervalsThatChanged() {
-        Instant now = Instant.parse("2026-11-29T08:00:00Z");
         BoardRepository repository = mock(BoardRepository.class);
-        when(repository.heat(now.minus(CheckPlanner.HOT_WINDOW), now.minus(CheckPlanner.FRESHER_WINDOW),
-                CheckPlanner.HOT_LOCATION)).thenReturn(List.of(
-                new Heat(1, GREENHOUSE, 180, true),   // hot, already at 3 minutes
-                new Heat(2, GREENHOUSE, 180, false),  // went quiet
-                new Heat(3, KEKA, 720, false),        // quiet, already at 12 minutes
-                new Heat(4, ASHBY, 540, true)));      // just turned hot
-        when(repository.setIntervals(anyMap(), any())).thenReturn(2);
+        BoardValue busy = board(GREENHOUSE, 400, 0, false, OLD);
+        when(repository.values(NOW.minus(CheckPlanner.VALUE_WINDOW), CheckPlanner.RELEVANT_LOCATION))
+                .thenReturn(List.of(busy));
+        when(repository.setIntervals(anyMap(), any())).thenReturn(1);
+        var planner = new CheckPlanner(repository, governor(null), true, 3000, 2700, new SimpleMeterRegistry());
 
-        var planner = new CheckPlanner(repository, true, 3000, new SimpleMeterRegistry());
-        planner.rebalance(now);
+        planner.rebalance(NOW); // a lone busy board: its fastest interval, which it already has
 
-        verify(repository).setIntervals(Map.of(2L, 540, 4L, 180), now);
+        verify(repository, never()).setIntervals(anyMap(), any());
+
+        BoardValue slowed = new BoardValue(busy.id(), GREENHOUSE, 900, OLD, 400, 0, false);
+        when(repository.values(any(), any())).thenReturn(List.of(slowed));
+        planner.rebalance(NOW);
+
+        verify(repository).setIntervals(Map.of(busy.id(), 180), NOW);
+    }
+
+    /** With the governor on, the plan spends its byte budget; off (or not Linux), only the check cap limits it. */
+    @Test
+    void rebalanceTakesTheByteBudgetFromTheGovernor() {
+        BoardRepository repository = mock(BoardRepository.class);
+        for (int i = 0; i < 200; i++) {
+            boards.add(new BoardValue(i + 1, KEKA, 720, OLD, 0, 0, false));
+        }
+        when(repository.values(any(), any())).thenReturn(boards);
+        EgressGovernor governor = mock(EgressGovernor.class);
+        when(governor.checkBudgetKb(NOW)).thenReturn(100.0);
+
+        CheckPlanner.Plan governed = new CheckPlanner(repository, governor(governor), true, 3000, 2700,
+                new SimpleMeterRegistry()).rebalance(NOW);
+        CheckPlanner.Plan ungoverned = new CheckPlanner(repository, governor(null), true, 3000, 2700,
+                new SimpleMeterRegistry()).rebalance(NOW);
+
+        assertThat(governed.intervals().values()).allSatisfy(s -> assertThat(s).isGreaterThan(2700));
+        assertThat(ungoverned.intervals().values()).allSatisfy(s -> assertThat(s).isLessThanOrEqualTo(2700));
+        verify(governor).planned(governed.costKb()); // so the budget can't grow far past what the boards use
     }
 
     /**
-     * Issue #176: a tick re-plans every third tick, since the heat query reads every board. A tick a few seconds
-     * early still counts.
+     * Issue #176: a tick re-plans every third tick, since the value query reads a month of postings. A tick a few
+     * seconds early still counts.
      */
     @Test
     void aTickReplansEveryNineMinutes() {
         Instant start = Instant.parse("2026-12-03T15:00:00Z");
         BoardRepository repository = mock(BoardRepository.class);
-        when(repository.heat(any(), any(), any())).thenReturn(List.of(new Heat(1, GREENHOUSE, 180, false)));
-        var planner = new CheckPlanner(repository, true, 3000, new SimpleMeterRegistry());
+        when(repository.values(any(), any())).thenReturn(List.of(board(GREENHOUSE, 0, 0, false, OLD)));
+        var planner = new CheckPlanner(repository, governor(null), true, 3000, 2700, new SimpleMeterRegistry());
 
         for (int tick = 0; tick < 7; tick++) {
             planner.rebalanceIfDue(start.plusSeconds(180L * tick - (tick == 3 ? 20 : 0)));
         }
 
         // Ticks 0, 3 (20 s early) and 6.
-        verify(repository, times(3)).heat(any(), any(), any());
+        verify(repository, times(3)).values(any(), any());
     }
 
     @Test
-    void rebalanceWritesNothingWhenNothingChanged() {
-        Instant now = Instant.parse("2026-11-29T08:00:00Z");
+    void rebalanceWithAdaptiveSchedulingOffWritesNothingWhenNothingChanged() {
         BoardRepository repository = mock(BoardRepository.class);
-        when(repository.heat(any(), any(), any())).thenReturn(List.of(new Heat(1, GREENHOUSE, 180, false)));
+        when(repository.values(any(), any())).thenReturn(List.of(new BoardValue(1, GREENHOUSE, 180, OLD, 0, 0, false)));
+        EgressGovernor governor = mock(EgressGovernor.class);
 
-        new CheckPlanner(repository, false, 3000, new SimpleMeterRegistry()).rebalance(now);
+        new CheckPlanner(repository, governor(governor), false, 3000, 2700, new SimpleMeterRegistry()).rebalance(NOW);
 
         verify(repository, never()).setIntervals(anyMap(), any());
+        verify(governor, never()).checkBudgetKb(any()); // a fixed plan has no budget to ask for
     }
 
     @Test
-    void indianAndRemoteLocationsMakeABoardHot() {
-        Pattern hot = Pattern.compile(CheckPlanner.HOT_LOCATION, Pattern.CASE_INSENSITIVE);
+    void indianAndRemoteLocationsAreWanted() {
+        Pattern wanted = Pattern.compile(CheckPlanner.RELEVANT_LOCATION, Pattern.CASE_INSENSITIVE);
 
         assertThat(List.of("Bengaluru, India", "Gurugram", "Remote - India", "Remote", "Anywhere", "Hyderabad / Pune",
                 "Lucknow, Uttar Pradesh")) // issue #33: a city only the tagger used to know
-                .allSatisfy(l -> assertThat(hot.matcher(l).find()).as(l).isTrue());
+                .allSatisfy(l -> assertThat(wanted.matcher(l).find()).as(l).isTrue());
         assertThat(List.of("San Francisco, CA", "London, UK", "Berlin", "Singapore", "Indianapolis, IN",
                 "Indiana, United States"))
-                .allSatisfy(l -> assertThat(hot.matcher(l).find()).as(l).isFalse());
+                .allSatisfy(l -> assertThat(wanted.matcher(l).find()).as(l).isFalse());
+    }
+
+    /** Every platform has a check cost, or planning would fail on its boards. */
+    @Test
+    void everySourceHasACheckCost() {
+        assertThat(CheckPlanner.CHECK_COST_KB.keySet()).containsExactlyInAnyOrder(Source.values());
+        assertThat(CheckPlanner.CHECK_COST_KB.values()).allSatisfy(kb -> assertThat(kb).isPositive());
     }
 }
