@@ -61,9 +61,9 @@ class UpdateDispatcher implements AutoCloseable {
             }
             bot.handle(update);
         } catch (RuntimeException e) {
-            // User id only: no message text, names or resume content in logs.
-            TgUser sender = update.sender();
-            log.error("Update {} from user {} failed: {}", update.updateId(), sender == null ? "?" : sender.id(), e.toString());
+            // The update id and the exception's class only. The Telegram user id is also their private chat id, and
+            // an exception's message can carry values: a database error's "Key (telegram_user_id)=(...)", for one.
+            log.error("Update {} failed: {}", update.updateId(), e.getClass().getName());
         }
     }
 

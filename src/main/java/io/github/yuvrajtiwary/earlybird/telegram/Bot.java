@@ -87,8 +87,11 @@ class Bot {
             }
         } catch (TelegramException e) {
             if (e.blockedByUser()) {
-                users.findByTelegramUserId(from.id()).ifPresent(u -> users.updateStatus(u.id(), User.Status.BLOCKED));
-                log.info("User {} has blocked the bot", from.id());
+                // Our own user id only: the Telegram user id is also their private chat id.
+                users.findByTelegramUserId(from.id()).ifPresentOrElse(u -> {
+                    users.updateStatus(u.id(), User.Status.BLOCKED);
+                    log.info("User {} has blocked the bot", u.id());
+                }, () -> log.info("Someone without an account has blocked the bot"));
                 return;
             }
             throw e;
