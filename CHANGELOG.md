@@ -132,6 +132,14 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   opened ~25 connections an hour, and nearly every statement sent its SQL text again. Kafka's brokers, which Aiven
   hands out as IP addresses, count as Kafka in the socket counts
   ([#249](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/249)).
+- New-job events leave the job description in the database: the enricher, their only reader, takes it from there.
+  The text was most of each event, about 40 KB an hour to Kafka that nothing read
+  ([#251](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/251)).
+- Descriptions waiting to be tagged are stored deflated (`postings.description_z`, migration V21): ~5.7 KB of text
+  per new job packs to ~45% of that, about 170 KB an hour less to the database. A board's first check after a
+  restart reads its open jobs from the database and looks up only the other listed ids, instead of sending the
+  whole list (~1.3 MB over the day after every deploy, with boards on daily checks)
+  ([#253](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/253)).
 - Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
   each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
   off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an

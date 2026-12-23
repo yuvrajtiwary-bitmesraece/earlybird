@@ -2,6 +2,7 @@ package io.github.yuvrajtiwary.earlybird.persistence;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -11,6 +12,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -21,13 +24,15 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class PostingRepository {
 
+    private static final Logger log = LoggerFactory.getLogger(PostingRepository.class);
+
     private static final String INSERT = """
             insert into postings (id, board_id, source, external_id, url, title, company, location_raw,
                 departments, source_published_at, first_seen_at, last_seen_at, missing_count, closed_at,
-                content_hash, description_text, is_repost, event_published_at, baseline)
+                content_hash, description_z, is_repost, event_published_at, baseline)
             values (:id, :boardId, :source, :externalId, :url, :title, :company, :locationRaw,
                 :departments, :sourcePublishedAt, :firstSeenAt, :lastSeenAt, :missingCount, :closedAt,
-                :contentHash, :descriptionText, :repost, :eventPublishedAt, :baseline)
+                :contentHash, :descriptionZ, :repost, :eventPublishedAt, :baseline)
             on conflict (board_id, external_id) do nothing
             """;
 
@@ -92,6 +97,18 @@ public class PostingRepository {
                 .param("ids", Sql.textArray(externalIds))
                 .query(String.class)
                 .list());
+    }
+
+    /**
+     * The external ids of a board's open postings (issue #253). A check that has no last list (the first after a
+     * restart) looks up only the listed ids that aren't among these, so it no longer sends the board's whole list
+     * twice. Render bills what the service sends, not what the database answers.
+     */
+    public List<String> findOpenExternalIds(long boardId) {
+        return jdbc.sql("select external_id from postings where board_id = :b and closed_at is null")
+                .param("b", boardId)
+                .query(String.class)
+                .list();
     }
 
     /**
@@ -237,7 +254,7 @@ public class PostingRepository {
         return jdbc.sql("""
                         with claimable as (
                             select id from postings
-                            where description_text is not null
+                            where (description_z is not null or description_text is not null)
                               and coalesce(catch_up_at, first_seen_at) >= :notBefore
                               and (tag_claimed_at is null or tag_claimed_at < :leaseExpired)
                             order by first_seen_at desc
@@ -272,7 +289,7 @@ public class PostingRepository {
         return jdbc.sql("""
                         select p.id, p.board_id, p.external_id, p.title, p.url, p.location_raw from postings p
                         where p.closed_at is null and not p.is_repost
-                          and p.description_text is null and p.catch_up_at is null
+                          and p.description_z is null and p.description_text is null and p.catch_up_at is null
                           and p.location_raw ~* :pattern
                           and (p.source_published_at is null or p.source_published_at >= :since)
                           and not exists (select 1 from posting_tags t where t.posting_id = p.id)
@@ -291,10 +308,10 @@ public class PostingRepository {
     /** Stores a caught-up description, which puts the job in the tagging queue. False if it changed meanwhile. */
     public boolean fillCatchUpDescription(UUID postingId, String description, Instant now) {
         return jdbc.sql("""
-                        update postings set description_text = :d, catch_up_at = :now
-                        where id = :id and description_text is null and catch_up_at is null
+                        update postings set description_z = :d, catch_up_at = :now
+                        where id = :id and description_z is null and description_text is null and catch_up_at is null
                         """)
-                .param("d", description)
+                .param("d", PackedText.pack(description), Types.BINARY)
                 .param("now", Sql.ts(now))
                 .param("id", postingId)
                 .update() == 1;
@@ -302,13 +319,17 @@ public class PostingRepository {
 
     /** Tagged: the description has served its purpose (we never republish job text) and the lease ends. */
     public void finishTagging(UUID id) {
-        jdbc.sql("update postings set description_text = null, tag_claimed_at = null where id = :id")
+        jdbc.sql("update postings set description_z = null, description_text = null, tag_claimed_at = null where id = :id")
                 .param("id", id)
                 .update();
     }
 
     public int countUntagged(Instant notBefore) {
-        return jdbc.sql("select count(*) from postings where description_text is not null and coalesce(catch_up_at, first_seen_at) >= :since")
+        return jdbc.sql("""
+                        select count(*) from postings
+                        where (description_z is not null or description_text is not null)
+                          and coalesce(catch_up_at, first_seen_at) >= :since
+                        """)
                 .param("since", Sql.ts(notBefore))
                 .query(Integer.class)
                 .single();
@@ -326,7 +347,7 @@ public class PostingRepository {
         return jdbc.sql("""
                         select p.*, b.token as board_token
                         from postings p join boards b on b.id = p.board_id
-                        where p.event_published_at is null and p.description_text is not null
+                        where p.event_published_at is null and (p.description_z is not null or p.description_text is not null)
                           and p.first_seen_at < :before and p.first_seen_at >= :after
                         order by p.first_seen_at
                         limit :limit
@@ -366,10 +387,29 @@ public class PostingRepository {
                 .addValue("missingCount", p.missingCount())
                 .addValue("closedAt", Sql.ts(p.closedAt()))
                 .addValue("contentHash", p.contentHash())
-                .addValue("descriptionText", p.descriptionText())
+                .addValue("descriptionZ", PackedText.pack(p.descriptionText()), Types.BINARY)
                 .addValue("repost", p.repost())
                 .addValue("eventPublishedAt", Sql.ts(p.eventPublishedAt()))
                 .addValue("baseline", p.baseline());
+    }
+
+    /**
+     * A queued posting's description: packed (issue #253), or as text when an instance from before that wrote it
+     * during a deploy. A packed one that can't be read is left out (the job is tagged from its title and location)
+     * rather than failing every query that reads the row, which would stop the tagging queue.
+     */
+    private static String description(ResultSet rs) throws SQLException {
+        byte[] packed = rs.getBytes("description_z");
+        if (packed == null) {
+            return rs.getString("description_text");
+        }
+        try {
+            return PackedText.unpack(packed);
+        } catch (IllegalArgumentException e) {
+            log.warn("Posting {}: stored description unreadable ({}); tagging it without one",
+                    rs.getObject("id", UUID.class), e.getMessage());
+            return null;
+        }
     }
 
     static Posting map(ResultSet rs, int row) throws SQLException {
@@ -389,7 +429,7 @@ public class PostingRepository {
                 rs.getInt("missing_count"),
                 Sql.instant(rs, "closed_at"),
                 rs.getString("content_hash"),
-                rs.getString("description_text"),
+                description(rs),
                 rs.getBoolean("is_repost"),
                 Sql.instant(rs, "event_published_at"),
                 rs.getBoolean("baseline"));
