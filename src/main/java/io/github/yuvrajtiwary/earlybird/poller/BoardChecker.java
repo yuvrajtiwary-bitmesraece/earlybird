@@ -175,6 +175,11 @@ public class BoardChecker {
         return sorted;
     }
 
+    /** The ids of {@code ids} that aren't in {@code sorted}, which is sorted. */
+    static List<String> notIn(String[] ids, String[] sorted) {
+        return Arrays.stream(ids).filter(id -> !in(sorted, id)).toList();
+    }
+
     /** Whether {@code id} is one of {@code sorted}, which is sorted. */
     private static boolean in(String[] sorted, String id) {
         return Arrays.binarySearch(sorted, id) >= 0;
@@ -359,8 +364,14 @@ public class BoardChecker {
         //    database's answer doesn't count against the bandwidth, the ids sent to it do.
         String[] before = last != null && last.ids() != null ? last.ids()
                 : baseline ? null : sorted(postings.findOpenExternalIds(board.id()));
-        Set<String> knownIds = new HashSet<>(postings.findExternalIds(board.id(),
-                before == null ? currentIds : currentIds.stream().filter(id -> !in(before, id)).toList()));
+        // Issue #255: the board's open jobs, when known exactly: the ones just read, or the last list if it was the
+        // board's whole list and left no job counting misses (only this board's checks open or close its jobs, and
+        // closing them all drops the last list). Then the compare below sends only what changed.
+        String[] open = last != null && last.ids() != null ? (last.complete() && last.settled() ? last.ids() : null)
+                : before;
+        Set<String> back = postings.findExternalIds(board.id(),
+                before == null ? currentIds : currentIds.stream().filter(id -> !in(before, id)).toList());
+        Set<String> knownIds = new HashSet<>(back);
         if (before != null) {
             currentIds.stream().filter(id -> in(before, id)).forEach(knownIds::add);
         }
@@ -410,8 +421,11 @@ public class BoardChecker {
         record Applied(List<Posting> inserted, PostingRepository.Misses misses) {}
         Applied applied = transaction.execute(status -> {
             List<Posting> inserted = postings.insertAll(rows);
-            PostingRepository.Misses misses = postings.markListed(board.id(), currentIds, listed.complete(), now,
-                    BoardDiffer.CLOSE_AFTER_MISSES);
+            PostingRepository.Misses misses = open != null && listed.complete()
+                    ? postings.markListedChanges(board.id(), notIn(open, ids), back, now,
+                            BoardDiffer.CLOSE_AFTER_MISSES)
+                    : postings.markListed(board.id(), currentIds, listed.complete(), now,
+                            BoardDiffer.CLOSE_AFTER_MISSES);
             boards.recordSuccess(board.id(), now, jobs.size(), listed.etag());
             return new Applied(inserted, misses);
         });

@@ -17,6 +17,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -233,6 +234,86 @@ class RepositoriesIT {
 
         assertThat(postings.findOpenExternalIds(board.id())).containsExactly(open.externalId());
         assertThat(postings.findOpenExternalIds(newBoard().id())).isEmpty();
+    }
+
+    private record Row(String externalId, int missing, Instant closedAt, Instant lastSeen) {}
+
+    /**
+     * Seven postings, one of each state a compare meets: listed and fresh (A), listed and counting a miss (B), listed
+     * and last seen over a day ago (C), listed but closed (D), left out (E), left out and counting a miss (F), and
+     * closed and left out (G).
+     */
+    private Board boardOfEveryState(Instant seen, Instant closed) {
+        Board board = newBoard();
+        for (String id : List.of("A", "B", "C", "D", "E", "F", "G")) {
+            assertThat(postings.insertIfAbsent(new Posting(Ids.newId(), board.id(), board.source(), id,
+                    "https://boards.example.com/jobs/" + id, "Engineer " + id, "ExampleCo", "Pune, India", List.of(),
+                    null, seen, seen, 0, null, "hash-" + UUID.randomUUID(), null, false, null, true))).isTrue();
+        }
+        jdbc.sql("update postings set missing_count = 1 where board_id = :b and external_id in ('B', 'F')")
+                .param("b", board.id()).update();
+        jdbc.sql("update postings set last_seen_at = :t where board_id = :b and external_id = 'C'")
+                .param("t", Sql.ts(seen.minus(Duration.ofDays(2)))).param("b", board.id()).update();
+        jdbc.sql("update postings set closed_at = :t where board_id = :b and external_id in ('D', 'G')")
+                .param("t", Sql.ts(closed)).param("b", board.id()).update();
+        return board;
+    }
+
+    private List<Row> rows(Board board) {
+        return jdbc.sql("select external_id, missing_count, closed_at, last_seen_at from postings where board_id = :b "
+                        + "order by external_id")
+                .param("b", board.id())
+                .query((rs, row) -> new Row(rs.getString("external_id"), rs.getInt("missing_count"),
+                        Sql.instant(rs, "closed_at"), Sql.instant(rs, "last_seen_at")))
+                .list();
+    }
+
+    /**
+     * Issue #255: sending only what changed (E and F left, D is back) leaves every row exactly as sending the whole
+     * list does, and reports the same misses.
+     */
+    @Test
+    void sendingOnlyWhatChangedWritesWhatTheWholeListWrites() {
+        Instant seen = NOW;
+        Instant closed = NOW.minus(Duration.ofDays(3));
+        Instant now = NOW.plus(Duration.ofHours(1));
+        Board whole = boardOfEveryState(seen, closed);
+        Board changes = boardOfEveryState(seen, closed);
+
+        var byList = postings.markListed(whole.id(), List.of("A", "B", "C", "D"), true, now, 2);
+        var byChanges = postings.markListedChanges(changes.id(), List.of("E", "F"), Set.of("D"), now, 2);
+
+        assertThat(rows(changes)).isEqualTo(rows(whole)).containsExactly(
+                new Row("A", 0, null, seen),
+                new Row("B", 0, null, now),
+                new Row("C", 0, null, now),
+                new Row("D", 0, null, now),     // reopened
+                new Row("E", 1, null, seen),    // one miss
+                new Row("F", 2, now, seen),     // its second: closed
+                new Row("G", 0, closed, seen)); // closed and still left out: untouched
+        assertThat(byChanges.closed()).hasSize(1).hasSameSizeAs(byList.closed());
+        assertThat(byChanges.stillOpen()).isEqualTo(byList.stillOpen()).isEqualTo(1);
+    }
+
+    /** Nothing changed: nothing is written but an old last_seen_at, and nothing counts a miss. */
+    @Test
+    void anUnchangedListSendsNothingAndWritesOnlyStaleRows() {
+        Instant seen = NOW;
+        Board board = boardOfEveryState(seen, NOW.minus(Duration.ofDays(3)));
+        Instant now = NOW.plus(Duration.ofHours(1));
+
+        var misses = postings.markListedChanges(board.id(), List.of(), List.of(), now, 2);
+
+        assertThat(misses.closed()).isEmpty();
+        assertThat(misses.settled()).isTrue();
+        assertThat(rows(board)).extracting(Row::externalId, Row::missing, Row::lastSeen).containsExactly(
+                org.assertj.core.groups.Tuple.tuple("A", 0, seen),
+                org.assertj.core.groups.Tuple.tuple("B", 0, now), // listed again: its miss is forgiven
+                org.assertj.core.groups.Tuple.tuple("C", 0, now),
+                org.assertj.core.groups.Tuple.tuple("D", 0, seen), // closed, and not back: untouched
+                org.assertj.core.groups.Tuple.tuple("E", 0, seen),
+                org.assertj.core.groups.Tuple.tuple("F", 0, now),
+                org.assertj.core.groups.Tuple.tuple("G", 0, seen));
     }
 
     /** Issue #10: seed loading sets the company's domain, and an alert's delivery carries it for the logo. */

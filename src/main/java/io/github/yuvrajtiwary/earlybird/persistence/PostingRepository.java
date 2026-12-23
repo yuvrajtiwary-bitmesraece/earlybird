@@ -193,6 +193,39 @@ public class PostingRepository {
     }
 
     /**
+     * {@link #markListed} for a board's whole list when the caller knows the board's open postings exactly (issue
+     * #255), sending only what changed instead of every listed id: {@code gone}, the open ones the list left out, and
+     * {@code back}, stored ones the list has again that may be closed. Listed open postings are every open one but
+     * {@code gone} (and any this check inserted, which need nothing), so the same rows change as with the whole list:
+     * those reset their misses and an old last_seen_at, {@code back} reopen, and {@code gone} count a miss.
+     */
+    public Misses markListedChanges(long boardId, Collection<String> gone, Collection<String> back, Instant now,
+            int closeAfterMisses) {
+        return misses(jdbc.sql("""
+                        with seen as (
+                            update postings set last_seen_at = :now, missing_count = 0, closed_at = null
+                            where board_id = :b
+                              and ((closed_at is null and not (external_id = any(cast(:gone as text[])))
+                                      and (missing_count <> 0 or last_seen_at < :stale))
+                                   or (closed_at is not null and external_id = any(cast(:back as text[]))))
+                        ),
+                        missed as (
+                            update postings set missing_count = missing_count + 1,
+                                closed_at = case when missing_count + 1 >= :closeAfter then :now end
+                            where board_id = :b and closed_at is null and external_id = any(cast(:gone as text[]))
+                            returning id, closed_at
+                        )
+                        select id, closed_at is not null as closed from missed
+                        """)
+                .param("gone", Sql.textArray(gone))
+                .param("back", Sql.textArray(back))
+                .param("now", Sql.ts(now))
+                .param("stale", Sql.ts(now.minus(SEEN_REFRESH)))
+                .param("b", boardId)
+                .param("closeAfter", closeAfterMisses));
+    }
+
+    /**
      * A 304 (issue #201): the board's list is the one read last time, so the open jobs it already left out are missing
      * once more. Without this, a removed job waited for the board's next real change to close, and a board that
      * emptied never closed its jobs.

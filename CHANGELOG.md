@@ -140,6 +140,12 @@ for it. See [CONTRIBUTING.md](CONTRIBUTING.md#versions-and-the-changelog).
   restart reads its open jobs from the database and looks up only the other listed ids, instead of sending the
   whole list (~1.3 MB over the day after every deploy, with boards on daily checks)
   ([#253](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/253)).
+- A compared list sends the database only what changed: the jobs that left it and the stored ones that came back,
+  instead of every listed id. That works whenever the board's open jobs are known exactly (just read after a
+  restart, or the last list was the whole list with nothing counting misses); otherwise the whole list goes as
+  before. In the first hour after #253 the database was 858 KB of ~165 checks, ~2.9 KB a check against a board
+  request of 0.2–0.8 KB, and the listed ids were most of it
+  ([#255](https://github.com/yuvrajtiwary-bitmesraece/earlybird/issues/255)).
 - Every call to a job board is counted by platform and outcome (`earlybird_source_calls_total`), with the bytes
   each platform sends back (`earlybird_source_body_bytes_total`), so the traffic each platform costs can be read
   off `/actuator/prometheus`. A board with no openings that's still empty skips the database compare, as an

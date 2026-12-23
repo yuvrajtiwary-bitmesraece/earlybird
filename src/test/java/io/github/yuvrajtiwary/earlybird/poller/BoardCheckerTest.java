@@ -259,7 +259,7 @@ class BoardCheckerTest {
                 .thenReturn(new FetchResult.Jobs(listed, "full:2026-12-02", true));
         when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
         when(postings.insertAll(anyList())).thenAnswer(call -> call.getArgument(0));
-        when(postings.markListed(anyLong(), any(), anyBoolean(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
+        when(postings.markListedChanges(anyLong(), any(), any(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
         when(transaction.execute(any())).thenAnswer(
                 call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
 
@@ -301,6 +301,7 @@ class BoardCheckerTest {
         when(postings.findExternalIds(anyLong(), anyList()))
                 .thenAnswer(call -> Set.copyOf(call.<List<String>>getArgument(1)));
         when(postings.markListed(anyLong(), any(), anyBoolean(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
+        when(postings.markListedChanges(anyLong(), any(), any(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
         when(transaction.execute(any())).thenAnswer(
                 call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
     }
@@ -316,7 +317,8 @@ class BoardCheckerTest {
         assertThat(again.jobs()).isEqualTo(2);
         assertThat(again.failed()).isFalse();
         verify(postings, times(1)).findExternalIds(anyLong(), anyList()); // only the first check compared
-        verify(postings, times(1)).markListed(anyLong(), any(), anyBoolean(), any(), anyInt());
+        verify(postings, times(1)).markListedChanges(anyLong(), any(), any(), any(), anyInt());
+        verify(postings, never()).markListed(anyLong(), any(), anyBoolean(), any(), anyInt());
         verify(transaction, times(1)).execute(any());
         verify(boards).recordAnswered(List.of(BoardRepository.Answered.listed(8, NOW, 2, DAY)));
     }
@@ -335,16 +337,52 @@ class BoardCheckerTest {
     }
 
     @Test
-    void aChangedListIsComparedInFull() {
+    void aChangedListSendsOnlyWhatChanged() {
         listsAreStoredAndSettled(list(true, "R1", "R2"), list(true, "R1", "R3"));
 
         checker.check(watched(NOW.minusSeconds(720)));
         assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
 
-        // Issue #243: R1 was in the last list, so it is stored; only R3 is looked up. All of it is applied.
+        // Issue #243: R1 was in the last list, so it is stored; only R3 is looked up.
         verify(postings).findExternalIds(8, List.of("R1", "R2"));
         verify(postings).findExternalIds(8, List.of("R3"));
-        verify(postings).markListed(8, List.of("R1", "R3"), true, NOW, BoardDiffer.CLOSE_AFTER_MISSES);
+        // Issue #255: the last list was the whole list and left nothing counting misses, so the board's open jobs
+        // are R1 and R2. R2 left (a miss), and R3, stored, is back.
+        verify(postings).markListedChanges(8, List.of("R2"), Set.of("R3"), NOW, BoardDiffer.CLOSE_AFTER_MISSES);
+        verify(postings, never()).markListed(anyLong(), any(), anyBoolean(), any(), anyInt());
+    }
+
+    /** A partial list (Workday's newest jobs) says nothing about the jobs it left out: applied as a list, as before. */
+    @Test
+    void aPartialListIsAppliedAsAList() {
+        listsAreStoredAndSettled(list(true, "R1", "R2"), list(false, "R1", "R3"));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        checker.check(watched(NOW));
+
+        verify(postings).markListed(8, List.of("R1", "R3"), false, NOW, BoardDiffer.CLOSE_AFTER_MISSES);
+        verify(postings, times(1)).markListedChanges(anyLong(), any(), any(), any(), anyInt()); // the first only
+    }
+
+    /** After a partial list, the open jobs aren't known exactly, so the next whole list goes in full. */
+    @Test
+    void aWholeListAfterAPartialOneIsAppliedInFull() {
+        listsAreStoredAndSettled(list(true, "R1"), list(false, "R1", "R2"), list(true, "R1", "R2", "R3"));
+
+        checker.check(watched(NOW.minusSeconds(720)));
+        checker.check(watched(NOW.minusSeconds(1)));
+        checker.check(watched(NOW));
+
+        verify(postings).markListed(8, List.of("R1", "R2", "R3"), true, NOW, BoardDiffer.CLOSE_AFTER_MISSES);
+    }
+
+    @Test
+    void theIdsThatLeftAListAreTheOnesNotInTheNewOne() {
+        String[] now = BoardChecker.sorted(List.of("R3", "R1"));
+
+        assertThat(BoardChecker.notIn(BoardChecker.sorted(List.of("R1", "R2", "R4")), now)).containsExactly("R2", "R4");
+        assertThat(BoardChecker.notIn(new String[0], now)).isEmpty();
+        assertThat(BoardChecker.notIn(now, new String[0])).containsExactly("R1", "R3");
     }
 
     /**
@@ -359,7 +397,8 @@ class BoardCheckerTest {
         assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
 
         verify(postings).findExternalIds(8, List.of("R3"));
-        verify(postings).markListed(8, List.of("R1", "R2", "R3"), true, NOW, BoardDiffer.CLOSE_AFTER_MISSES);
+        // Issue #255: the open jobs were just read, so only what changed goes: R9 left, R3 (stored, closed) is back.
+        verify(postings).markListedChanges(8, List.of("R9"), Set.of("R3"), NOW, BoardDiffer.CLOSE_AFTER_MISSES);
         verify(workday, never()).describe(anyString(), anyList()); // R3 is stored (closed), so nothing is new
     }
 
@@ -424,13 +463,15 @@ class BoardCheckerTest {
     @Test
     void aJobStillCountingMissesIsComparedAgain() {
         listsAreStoredAndSettled(list(true, "R1"), list(true, "R1"));
-        when(postings.markListed(anyLong(), any(), anyBoolean(), any(), anyInt()))
+        when(postings.markListedChanges(anyLong(), any(), any(), any(), anyInt()))
                 .thenReturn(new PostingRepository.Misses(List.of(), 1));
 
         checker.check(watched(NOW.minusSeconds(720)));
         assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
 
-        verify(postings, times(2)).markListed(anyLong(), any(), anyBoolean(), any(), anyInt());
+        // Issue #255: a job counting misses is open but not in the last list, so the open jobs aren't known: in full.
+        verify(postings, times(1)).markListedChanges(anyLong(), any(), any(), any(), anyInt());
+        verify(postings).markListed(8, List.of("R1"), true, NOW, BoardDiffer.CLOSE_AFTER_MISSES);
     }
 
     /** The row shows another check than ours (a failure since, a re-enable, another process): compared in full. */
