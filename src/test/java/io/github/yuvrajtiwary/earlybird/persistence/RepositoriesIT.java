@@ -117,6 +117,124 @@ class RepositoriesIT {
                 .contains(new BoardRepository.Stored(Source.GREENHOUSE, board.token(), "example.com"));
     }
 
+    private Posting queued(Board board, Instant firstSeen, String description) {
+        var posting = new Posting(Ids.newId(), board.id(), board.source(), "ext-" + UUID.randomUUID(),
+                "https://boards.example.com/jobs/3", "Backend Engineer", "ExampleCo", "Pune, India", List.of(), null,
+                firstSeen, firstSeen, 0, null, "hash-" + UUID.randomUUID(), description, false, null, false);
+        assertThat(postings.insertAll(List.of(posting))).hasSize(1);
+        return posting;
+    }
+
+    private record Stored(boolean text, Integer packedBytes) {}
+
+    private Stored stored(UUID posting) {
+        return jdbc.sql("select description_text is not null as text, octet_length(description_z) as packed "
+                        + "from postings where id = :id")
+                .param("id", posting)
+                .query((rs, row) -> new Stored(rs.getBoolean("text"), (Integer) rs.getObject("packed")))
+                .single();
+    }
+
+    /**
+     * Issue #253: a description goes to the database packed, comes back out of the tagging queue and the outbox as
+     * text, and tagging clears it. A row an older instance wrote as text during a deploy is queued, read and
+     * cleared the same way. Times far ahead keep other tests' rows out of the queue; no test queues later ones.
+     */
+    @Test
+    void descriptionsAreStoredPackedAndQueuedLikeTextOnes() {
+        Instant at = Instant.parse("2091-03-01T10:00:00Z");
+        Board board = newBoard();
+        String text = "We are looking for a backend engineer with 2+ years of Java and PostgreSQL. ".repeat(40);
+        Posting packed = queued(board, at, text);
+        Posting old = queued(board, at.plusSeconds(1), null);
+        jdbc.sql("update postings set description_text = :d where id = :id")
+                .param("d", "Written by an older instance.").param("id", old.id()).update();
+
+        assertThat(stored(packed.id())).satisfies(s -> {
+            assertThat(s.text()).isFalse();
+            assertThat(s.packedBytes()).isPositive().isLessThan(text.length() / 4);
+        });
+        assertThat(postings.countUntagged(at)).isEqualTo(2);
+        assertThat(postings.findUnpublished(at.plusSeconds(60), at, 10))
+                .extracting(u -> u.posting().descriptionText())
+                .containsExactly(text, "Written by an older instance.");
+
+        List<Posting> claimed = postings.claimUntagged(10, at.plusSeconds(5), Duration.ofMinutes(5), at);
+        assertThat(claimed).extracting(Posting::descriptionText)
+                .containsExactlyInAnyOrder(text, "Written by an older instance.");
+        assertThat(postings.findById(packed.id()).orElseThrow().descriptionText()).isEqualTo(text);
+
+        postings.finishTagging(packed.id());
+        postings.finishTagging(old.id());
+        assertThat(stored(packed.id())).isEqualTo(new Stored(false, null));
+        assertThat(stored(old.id())).isEqualTo(new Stored(false, null));
+        assertThat(postings.countUntagged(at)).isZero();
+    }
+
+    /** Issue #253: catch-up stores what it fetched packed too, and only for a job that holds no description. */
+    @Test
+    void aCaughtUpDescriptionIsStoredPacked() {
+        Instant at = Instant.parse("2089-03-01T10:00:00Z"); // before the queue test's rows
+        Board board = newBoard();
+        Posting posting = queued(board, at, null);
+
+        assertThat(postings.fillCatchUpDescription(posting.id(), "Caught up. ".repeat(50), at)).isTrue();
+        assertThat(postings.fillCatchUpDescription(posting.id(), "Again.", at)).isFalse();
+
+        assertThat(stored(posting.id()).packedBytes()).isPositive();
+        assertThat(postings.claimUntagged(10, at, Duration.ofMinutes(5), at))
+                .singleElement().extracting(Posting::descriptionText).isEqualTo("Caught up. ".repeat(50));
+        postings.finishTagging(posting.id()); // nothing left in the queue for other tests' drains
+    }
+
+    /** A packed description that can't be read leaves its job without one, and the queue keeps working. */
+    @Test
+    void anUnreadableDescriptionDoesntStopTheQueue() {
+        Instant at = Instant.parse("2090-03-01T10:00:00Z"); // between the other queue tests' rows
+        Board board = newBoard();
+        Posting damaged = queued(board, at, "Fine for now.");
+        Posting fine = queued(board, at.plusSeconds(1), "Still fine.");
+        jdbc.sql("update postings set description_z = decode('01ff00', 'hex') where id = :id")
+                .param("id", damaged.id()).update();
+
+        List<Posting> claimed = postings.claimUntagged(10, at.plusSeconds(5), Duration.ofMinutes(5), at);
+
+        assertThat(claimed).extracting(Posting::id, Posting::descriptionText)
+                .containsExactlyInAnyOrder(org.assertj.core.groups.Tuple.tuple(damaged.id(), null),
+                        org.assertj.core.groups.Tuple.tuple(fine.id(), "Still fine."));
+        postings.finishTagging(damaged.id());
+        postings.finishTagging(fine.id());
+    }
+
+    /** Issue #253: maintenance clears a stale description in either column. */
+    @Test
+    void staleDescriptionsAreClearedInEitherColumn(@Autowired MaintenanceRepository maintenance) {
+        Instant at = Instant.parse("2001-02-03T04:05:06Z");
+        Board board = newBoard();
+        Posting packed = queued(board, at, "Never tagged.");
+        Posting old = queued(board, at, null);
+        jdbc.sql("update postings set description_text = 'Never tagged either.' where id = :id")
+                .param("id", old.id()).update();
+
+        assertThat(maintenance.clearStaleDescriptions(at.plusSeconds(1))).isGreaterThanOrEqualTo(2);
+
+        assertThat(stored(packed.id())).isEqualTo(new Stored(false, null));
+        assertThat(stored(old.id())).isEqualTo(new Stored(false, null));
+    }
+
+    /** Issue #253: a board's open postings' external ids, for the first check after a restart. */
+    @Test
+    void openExternalIdsLeaveOutClosedPostings() {
+        Board board = newBoard();
+        Posting open = posting(board, "Pune, India", NOW, true);
+        posting(board, "Pune, India", NOW, true);
+        postings.closeAllOpen(board.id(), NOW); // closes both
+        postings.markListed(board.id(), List.of(open.externalId()), false, NOW, 2); // reopens one
+
+        assertThat(postings.findOpenExternalIds(board.id())).containsExactly(open.externalId());
+        assertThat(postings.findOpenExternalIds(newBoard().id())).isEmpty();
+    }
+
     /** Issue #10: seed loading sets the company's domain, and an alert's delivery carries it for the logo. */
     @Test
     void theCompanyDomainIsSetOnceAndReachesTheAlertsDelivery() {

@@ -348,6 +348,60 @@ class BoardCheckerTest {
     }
 
     /**
+     * Issue #253: the first check after a restart has no last list. It reads the board's open jobs, which are stored,
+     * and looks up only the others, instead of sending the whole list to be looked up.
+     */
+    @Test
+    void aCheckWithNoLastListLooksUpOnlyTheJobsThatArentOpen() {
+        listsAreStoredAndSettled(list(true, "R1", "R2", "R3"));
+        when(postings.findOpenExternalIds(8)).thenReturn(List.of("R2", "R9", "R1"));
+
+        assertThat(checker.check(watched(NOW)).outcome()).isEqualTo(BoardCheckResult.Outcome.UPDATED);
+
+        verify(postings).findExternalIds(8, List.of("R3"));
+        verify(postings).markListed(8, List.of("R1", "R2", "R3"), true, NOW, BoardDiffer.CLOSE_AFTER_MISSES);
+        verify(workday, never()).describe(anyString(), anyList()); // R3 is stored (closed), so nothing is new
+    }
+
+    /** A listed job that is neither open nor stored is new, as before. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aJobNeitherOpenNorStoredIsNewAfterARestart() {
+        listsAreStoredAndSettled(list(true, "R1", "R3"));
+        when(postings.findOpenExternalIds(8)).thenReturn(List.of("R1"));
+        when(postings.findExternalIds(anyLong(), anyList())).thenReturn(Set.of());
+        when(workday.describe(anyString(), anyList())).thenAnswer(call -> call.<List<SourceJob>>getArgument(1).stream()
+                .map(j -> new SourceJob(j.externalId(), j.title(), j.url(), j.locationRaw(), j.departments(),
+                        j.publishedAt(), "Described."))
+                .toList());
+        when(postings.insertAll(anyList())).thenAnswer(call -> call.getArgument(0));
+        when(bus.publish(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+
+        checker.check(watched(NOW));
+
+        verify(postings).findExternalIds(8, List.of("R3"));
+        ArgumentCaptor<List<Posting>> rows = ArgumentCaptor.forClass(List.class);
+        verify(postings).insertAll(rows.capture());
+        assertThat(rows.getValue()).extracting(Posting::externalId).containsExactly("R3");
+    }
+
+    /** A baseline has nothing stored to read, so it doesn't ask. */
+    @Test
+    void aBaselineDoesntReadOpenJobs() {
+        when(sources.get(Source.ASHBY)).thenReturn(workday);
+        when(workday.fetch(anyString(), any(), anyBoolean())).thenReturn(new FetchResult.Jobs(List.of(), null, true));
+        when(transaction.execute(any())).thenAnswer(
+                call -> call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null));
+        when(postings.markListed(anyLong(), any(), anyBoolean(), any(), anyInt())).thenReturn(PostingRepository.Misses.NONE);
+        Board fresh = new Board(9, Source.ASHBY, "acme", "Acme", true, 180, null, null, null, 0, null, 0, Instant.EPOCH,
+                0, null);
+
+        checker.check(fresh);
+
+        verify(postings, never()).findOpenExternalIds(anyLong());
+    }
+
+    /**
      * Issue #226: describing stopped at a 429 after R1, so R2 wasn't stored. The same list next time must still be
      * compared, or R2 would never be found.
      */

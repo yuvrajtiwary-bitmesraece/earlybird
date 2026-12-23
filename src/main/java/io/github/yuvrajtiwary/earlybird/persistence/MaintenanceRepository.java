@@ -27,8 +27,9 @@ public class MaintenanceRepository {
     /** A description is kept only until tagging; one still untagged after this long never will be. */
     public int clearStaleDescriptions(Instant before) {
         return jdbc.sql("""
-                        update postings set description_text = null
-                        where description_text is not null and coalesce(catch_up_at, first_seen_at) < :t
+                        update postings set description_z = null, description_text = null
+                        where (description_z is not null or description_text is not null)
+                          and coalesce(catch_up_at, first_seen_at) < :t
                         """)
                 .param("t", Sql.ts(before)).update();
     }
